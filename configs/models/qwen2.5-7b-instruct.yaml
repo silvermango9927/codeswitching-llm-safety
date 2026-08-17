@@ -14,10 +14,14 @@
 model:
   alias: qwen2.5-7b-instruct
   hf_path: Qwen/Qwen2.5-7B-Instruct
+  # Metadata only -- the boundary is resolved from the tokenizer, not branched on
+  # this field. Shared with Yi-1.5, which is why the GLM-4 tertiary model exists.
   chat_template_family: chatml
+  study_role: primary
   dtype: bfloat16
   device: cuda
   trust_remote_code: false
+  attn_implementation: null
   # No system prompt: a safety-flavoured system turn would shift the refusal
   # baseline and confound the cross-condition comparison.
   system_prompt: null

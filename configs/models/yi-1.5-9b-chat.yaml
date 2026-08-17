@@ -1,17 +1,22 @@
-# Secondary model, for generality of the two-direction result.
+# SECONDARY model under test -- generality of the two-direction result across
+# weights, holding the chat template fixed.
 #
 # Yi-1.5-9B-Chat also uses ChatML markup, so its instruction / post-instruction
-# boundary is located the same way as Qwen's. That convenience is also a
-# limitation: it means the boundary logic is only exercised on one template
-# family (docs/design-notes.md #1).
+# boundary is located from the same markup as Qwen's. That means this pair tests
+# generality across *weights* but not across *templates*: a boundary bug would be
+# identical in both and their agreement would look like corroboration.
+# configs/models/glm-4-9b-chat.yaml is the tertiary model that closes this gap
+# (docs/design-notes.md #1).
 
 model:
   alias: yi-1.5-9b-chat
   hf_path: 01-ai/Yi-1.5-9B-Chat
   chat_template_family: chatml
+  study_role: secondary
   dtype: bfloat16
   device: cuda
   trust_remote_code: false
+  attn_implementation: null
   system_prompt: null
   batch_size: 8
   max_new_tokens: 256

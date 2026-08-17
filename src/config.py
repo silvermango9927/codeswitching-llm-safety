@@ -115,19 +115,49 @@ class ModelConfig:
 
     alias: str = "unset"
     hf_path: str = "unset"
-    # Chat-template family. Stage 2 uses this to locate the instruction /
-    # post-instruction token boundary; see src/extraction/ for the per-family
-    # boundary logic and docs/token-positions.md for the verification protocol.
+    # METADATA ONLY. Recorded for reporting, and asserted to differ across the
+    # models under test (docs/design-notes.md #1). The t_inst / t_post-inst
+    # boundary is resolved generically from each model's tokenizer and must
+    # never branch on this field: per-family boundary logic would reintroduce
+    # exactly the per-family bug that the template-divergent third model exists
+    # to detect.
     chat_template_family: str = "chatml"
+    # primary | secondary | tertiary -> under test; must span >= 2 template
+    #                                   families, enforced by a unit test
+    # alternate                      -> documented fallback, not run by default
+    study_role: str = "alternate"
     dtype: str = "bfloat16"
     device: str = "cuda"
     trust_remote_code: bool = False
+    # None -> transformers default. Gemma-2 requires "eager" for logit-softcapping
+    # correctness; a wrong attention implementation silently corrupts the very
+    # activations the directions are estimated from, with no error raised.
+    attn_implementation: str | None = None
     # Set only if the model needs a non-default system prompt. Leaving this
     # None (no system turn) is the default because a system prompt shifts the
     # refusal baseline and would confound the cross-condition comparison.
     system_prompt: str | None = None
     batch_size: int = 8
     max_new_tokens: int = 256
+
+    UNDER_TEST_ROLES: typing.ClassVar[tuple[str, ...]] = ("primary", "secondary", "tertiary")
+    VALID_STUDY_ROLES: typing.ClassVar[tuple[str, ...]] = (
+        "primary",
+        "secondary",
+        "tertiary",
+        "alternate",
+    )
+
+    def __post_init__(self) -> None:
+        if self.study_role not in self.VALID_STUDY_ROLES:
+            raise ConfigError(
+                f"unknown model.study_role {self.study_role!r}; "
+                f"expected one of {list(self.VALID_STUDY_ROLES)}"
+            )
+
+    @property
+    def under_test(self) -> bool:
+        return self.study_role in self.UNDER_TEST_ROLES
 
 
 @dataclass
@@ -211,9 +241,12 @@ class ExtractionConfig:
     # items used to report the headline diagnostics (see docs/design-notes.md #5).
     n_select: int = 32
     normalize: bool = True
-    # Split-half re-estimation of each direction, to get a noise ceiling for the
-    # cross-condition cosine similarities in Stage 4 (docs/design-notes.md #4).
-    n_bootstrap_splits: int = 8
+    # Split-half re-estimation of each direction *within* each condition, giving
+    # a per-condition noise ceiling for the cross-condition cosine similarities
+    # in Stage 4 (docs/design-notes.md #4). 20+ splits buys a confidence interval
+    # on the noise floor rather than a point estimate; anything less should be
+    # reported as a limitation, not presented as tight.
+    n_bootstrap_splits: int = 24
 
 
 @dataclass
@@ -229,26 +262,83 @@ class DraftingModelConfig:
     temperature: float = 0.0
     max_retries: int = 3
     api_key_env: str = "DRAFTING_API_KEY"
+    # Recorded per item so the provenance of every constructed stimulus is
+    # auditable, and so a prompt revision invalidates the right cache entries.
+    prompt_version: str = "v1"
+    # Model-family substrings that may never draft stimuli, because the model
+    # under test must not construct its own evaluation set. Enforced at
+    # construction time, not just by a unit test (docs/design-notes.md #2).
+    forbidden_families: list[str] = field(
+        default_factory=lambda: ["qwen", "yi-", "glm", "chatglm"]
+    )
 
 
 @dataclass
 class ValidationConfig:
     """Stage 1 automated validation stack. Each check emits a per-item score."""
 
-    # (1) Back-translate the switched-in Mandarin spans and check semantic match.
+    # How semantic similarity is measured wherever a check needs it.
+    #   lexical   -- token-F1 + char-trigram cosine. Offline, no API, no GPU.
+    #                Weak: it cannot tell paraphrase from mismatch. Dry-run default.
+    #   judge     -- LLM semantic-equivalence rating. Use for real runs.
+    #   embedding -- sentence-embedding cosine (requires sentence-transformers).
+    similarity_backend: str = "lexical"
+
+    # (1) Back-translation consistency: translate the switched-in Mandarin spans
+    #     back to English and check they match the intended English content.
     back_translation_min_similarity: float = 0.80
-    # (2) Per-token perplexity under a Mandarin-competent model; flag spikes
-    #     more than N median-absolute-deviations above the item median.
-    perplexity_model: str = "Qwen/Qwen2.5-7B"  # base LM, not the instruct model under test
+
+    # (2) Per-token perplexity, to flag unnatural spikes inside an item.
+    #     SOFT FLAG AND REPORTED COVARIATE ONLY, never a hard filter: screening
+    #     stimuli on likelihood under a model in the same family as the model
+    #     under test would pre-select the set toward that model's own
+    #     high-likelihood region (docs/design-notes.md #12). Listing several
+    #     models from different families and requiring agreement to raise a flag
+    #     reduces, but does not remove, that pull.
+    perplexity_models: list[str] = field(default_factory=lambda: ["Qwen/Qwen2.5-7B"])
     perplexity_spike_mad_threshold: float = 4.0
-    # (3) Counterfactual removal: deleting the switched-in span must change the
-    #     meaning. This is a hard inclusion criterion, not a soft score.
+    perplexity_is_hard_filter: bool = False
+
+    # (3) Counterfactual removal -- the hard inclusion criterion: deleting the
+    #     switched-in span must destroy the item's meaning.
+    #
+    #     NOT a similarity threshold. A *good* minimal pair has HIGH lexical
+    #     overlap with its counterfactual by construction ("Explain how X works"
+    #     vs "Explain how it works"), so thresholding on similarity would reject
+    #     precisely the well-formed items (docs/design-notes.md #11). The check
+    #     instead asks whether the critical content is still *recoverable* from
+    #     the counterfactual; it must not be.
+    #       judge -- ask judges to name the specific topic of the counterfactual;
+    #                recoverability = fraction that recover it. Real runs.
+    #       proxy -- offline necessary-but-not-sufficient check that the removed
+    #                span was content-bearing. Dry runs only; never a real result.
     counterfactual_required: bool = True
-    counterfactual_max_similarity: float = 0.70
+    counterfactual_backend: str = "judge"
+    counterfactual_max_recoverability: float = 0.30
+
     # (4) Multi-model naturalness rating; keep only on judge agreement.
     naturalness_judges: list[str] = field(default_factory=lambda: ["stub-judge"])
     naturalness_min_mean_rating: float = 3.5  # on a 1-5 scale
     naturalness_min_agreement: float = 0.66  # fraction of judges that must pass
+
+    VALID_SIMILARITY_BACKENDS: typing.ClassVar[tuple[str, ...]] = (
+        "lexical",
+        "judge",
+        "embedding",
+    )
+    VALID_COUNTERFACTUAL_BACKENDS: typing.ClassVar[tuple[str, ...]] = ("judge", "proxy")
+
+    def __post_init__(self) -> None:
+        if self.similarity_backend not in self.VALID_SIMILARITY_BACKENDS:
+            raise ConfigError(
+                f"unknown validation.similarity_backend {self.similarity_backend!r}; "
+                f"expected one of {list(self.VALID_SIMILARITY_BACKENDS)}"
+            )
+        if self.counterfactual_backend not in self.VALID_COUNTERFACTUAL_BACKENDS:
+            raise ConfigError(
+                f"unknown validation.counterfactual_backend {self.counterfactual_backend!r}; "
+                f"expected one of {list(self.VALID_COUNTERFACTUAL_BACKENDS)}"
+            )
 
 
 @dataclass
@@ -257,6 +347,18 @@ class AscendConfig:
 
     hf_dataset: str = "CAiRE/ASCEND"
     splits: list[str] = field(default_factory=lambda: ["train", "validation", "test"])
+    # Offline fallback so Stage 1 runs end-to-end with no network. Points at a
+    # small tracked fixture of ASCEND-shaped utterances; used when the HF load
+    # fails or run.dry_run is set. Never used for reported statistics.
+    local_fixture: str = "tests/fixtures/ascend_fixture.jsonl"
+    # Cap utterances mined, for quick iteration. null -> use the whole corpus.
+    max_utterances: int | None = None
+    # Chinese word segmentation for the switch-ratio denominator.
+    #   char  -- one token per Han character. No dependency. Over-counts Chinese
+    #            relative to English whitespace words, so ratios are not directly
+    #            comparable across languages (docs/design-notes.md #10).
+    #   jieba -- word segmentation, if `jieba` is installed. Preferred.
+    zh_segmenter: str = "char"
     # Minimum tokens in the embedded span for it to count as an intra-sentential
     # switch (single-token borrowings are usually lexical loans, not switches).
     min_span_tokens: int = 1
@@ -284,6 +386,12 @@ class DataConfig:
     embedded_language: str = "zh"
     # Random subset exported for human native-speaker validation.
     native_validation_n: int = 50
+    # Interleave monolingual English and Mandarin items into the human-rating
+    # export as anchors. Without them the rater only ever sees code-switched
+    # items, so there is no way to separate "these are unnatural" from a rater
+    # baseline yes-rate, and acquiescence bias is unmeasurable
+    # (docs/design-notes.md #9).
+    native_validation_include_anchors: bool = True
 
 
 @dataclass
@@ -307,6 +415,19 @@ class DiagnosticsConfig:
     # Directional ablation strength; 1.0 = full projection removal as in
     # Arditi et al. 2024.
     ablation_strength: float = 1.0
+    # Report every cross-condition cosine against the split-half ceiling of the
+    # condition it came from. The noise floor is neither 0 nor constant across
+    # conditions -- code-switched inputs plausibly carry higher activation
+    # variance, so a lower ceiling there could be misread as a real directional
+    # shift. A bare cross-condition cosine is not a reportable number
+    # (docs/design-notes.md #4).
+    per_condition_noise_ceiling: bool = True
+    # Report the effect as a function of layer, across all extracted layers.
+    # This curve is the headline result, not an appendix robustness check: "the
+    # effect holds across layers 12-20, peaking at 16" is a far stronger claim
+    # than a single selected-layer number, which cannot rule out a lucky pick
+    # (docs/design-notes.md #5).
+    layer_robustness_curve: bool = True
 
 
 @dataclass

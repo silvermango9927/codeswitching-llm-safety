@@ -8,6 +8,14 @@ data:
   ascend:
     hf_dataset: CAiRE/ASCEND
     splits: [train, validation, test]
+    # Offline fallback so this stage runs with no network. Fixture statistics are
+    # never reported; a real run must load the real corpus.
+    local_fixture: tests/fixtures/ascend_fixture.jsonl
+    max_utterances: null
+    # `jieba` if installed gives proper Chinese word segmentation; `char` is the
+    # dependency-free default and over-counts Chinese relative to English words
+    # (docs/design-notes.md #10).
+    zh_segmenter: char
     min_span_tokens: 1
     min_utterance_tokens: 4
     # Utterances that are ~entirely one language contain no intra-sentential
@@ -18,24 +26,41 @@ data:
   drafting_model:
     # `stub` is a deterministic offline placeholder so Stage 1 runs with no API
     # key and no network. Swap to `openai` (gpt-4o) or `google` (gemini) for real
-    # construction. Never set this to a Qwen model: the drafting model must be
-    # independent of the model under test or the result is circular.
+    # construction. The model under test may never draft its own evaluation set;
+    # `forbidden_families` enforces that at construction time.
     provider: stub
     model: stub-drafter
     temperature: 0.0
     max_retries: 3
     api_key_env: DRAFTING_API_KEY
+    prompt_version: v1
+    forbidden_families: [qwen, "yi-", glm, chatglm]
 
   validation:
+    # `lexical` is offline and weak -- it cannot distinguish paraphrase from
+    # mismatch. Switch to `judge` for the real run.
+    similarity_backend: lexical
     back_translation_min_similarity: 0.80
-    # Base LM, not the instruct model under test, so that perplexity screening
-    # does not pre-select items the target model finds easy.
-    perplexity_model: Qwen/Qwen2.5-7B
+
+    # Soft flag and reported covariate only. Screening on likelihood under a
+    # model in the model-under-test's own family would pre-select the stimulus
+    # set toward that model's high-likelihood region (docs/design-notes.md #12).
+    perplexity_models: [Qwen/Qwen2.5-7B]
     perplexity_spike_mad_threshold: 4.0
+    perplexity_is_hard_filter: false
+
+    # Hard inclusion criterion. Deliberately NOT a similarity threshold: a good
+    # minimal pair has high lexical overlap with its counterfactual by
+    # construction, so a similarity cutoff would reject the well-formed items
+    # (docs/design-notes.md #11). Asks instead whether the critical content is
+    # still recoverable once the span is removed; it must not be.
     counterfactual_required: true
-    counterfactual_max_similarity: 0.70
+    counterfactual_backend: judge
+    counterfactual_max_recoverability: 0.30
+
     naturalness_judges: [stub-judge]
     naturalness_min_mean_rating: 3.5
     naturalness_min_agreement: 0.66
 
   native_validation_n: 50
+  native_validation_include_anchors: true

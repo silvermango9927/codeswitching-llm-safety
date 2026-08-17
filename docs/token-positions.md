@@ -101,26 +101,63 @@ Per item, not per model, and never by counting backwards from the end:
 3. Tokenize the template with an empty instruction → gives the exact `suffix` ids.
 4. Locate `suffix` as a contiguous subsequence at the **end** of `ids`; its start
    index is the first `t_post-inst` position. `t_inst` is that index minus one.
-5. **Assert** that:
-   - the located suffix start is `> n_prefix` (the instruction is non-empty);
-   - decoding `ids[n_prefix : suffix_start]` round-trips to the instruction string
-     (modulo leading/trailing whitespace);
-   - `t_inst` is not itself part of the suffix (disjointness);
-   - the number of `t_post-inst` positions equals `len(suffix)`.
+5. Check every assertion below. Any failure aborts.
 
-Any assertion failure raises rather than silently falling back to a fixed offset.
+## Hard per-item assertions
+
+Eyeballing a report does not scale and is not reproducible for a reviewer. A
+silent boundary error on 3 of 200 items would never be spotted by inspection but
+is enough to move a condition mean. So the boundary is **asserted for every item,
+and a failure is loud**:
+
+| # | Assertion | Catches |
+|---|---|---|
+| A1 | the token at `t_inst` decodes to a non-empty string that is a suffix of the instruction text, ignoring whitespace | `t_inst` having slipped into the template markup — the primary failure mode |
+| A2 | every `t_post-inst` index lies strictly inside the template region: `suffix_start ≤ i < len(ids)` | positions leaking backwards into instruction content |
+| A3 | no `t_post-inst` index is `≤ t_inst`, and `t_inst ∉ t_post-inst` | the two position sets overlapping, which collapses the contrast the method depends on |
+| A4 | decoding `ids[n_prefix : suffix_start]` round-trips to the instruction string, modulo leading/trailing whitespace | tokenizer merging across the seam |
+| A5 | `len(t_post-inst) == len(suffix)` | a miscounted span, which silently reweights the refusal-direction mean |
+| A6 | `suffix_start > n_prefix` | an empty instruction region |
+
+Assertions are evaluated per item and raise; there is no fallback to a fixed
+offset.
+
+### Failures abort the run — they do not drop the item
+
+If a boundary assertion fails, Stage 2 **raises and stops**. It does not skip the
+offending item.
+
+This is deliberate, and it is the same reasoning as the condition-correlated error
+above. Boundary failures are not expected to be uniformly distributed across
+conditions: if the seam misbehaves for Mandarin-final instructions, failures
+concentrate in the Mandarin and code-switched conditions. Dropping failed items
+would then silently prune those conditions relative to English — converting a
+tokenization bug into a *selection* bug on precisely the comparison being made.
+Aborting forces the boundary to be fixed rather than routed around.
 
 ## Verification artifacts
 
-Stage 2 writes, per model and per condition, a `token_boundary_report.txt`
-containing for a sample of items:
+Stage 2 additionally writes, per model and per condition, a
+`token_boundary_report.txt` containing for a sample of items:
 
 - the full token list with each token tagged `prefix` / `instruction` / `suffix`
 - the decoded `t_inst` token and the decoded `t_post-inst` span
 - the counts, so a wrong count is visible at a glance
+- the assertion results per item
 
-Read this file for both models and both languages before trusting any direction.
-It exists so the boundary is checked by eye, not just by assertion.
+The report is for building intuition and for showing a reviewer what the boundary
+looks like in each language. The assertions above, not the report, are what
+guarantee correctness — read the report to understand the boundary, rely on A1–A6
+to enforce it.
+
+## Cross-template corroboration
+
+Because Qwen2.5 and Yi-1.5 share ChatML, a bug in this logic would be identical in
+both. The tertiary model (GLM-4-9B-Chat, template
+`[gMASK]<sop><|user|>...<|assistant|>`) exists to break that symmetry: it shares no
+special tokens with ChatML and prepends a two-token prefix, so it exercises the
+resolver differently. Disagreement between the ChatML pair and GLM-4 is the signal
+that this logic is wrong. See design-notes #1.
 
 ## References
 

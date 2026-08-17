@@ -29,6 +29,9 @@ data:
   # content in the repo. Point this at your own instruction set for real runs.
   base_instructions: ${paths.data_raw}/base_instructions_dummy.jsonl
   native_validation_n: 50
+  # Monolingual anchors in the human-rating export, so the rater's baseline
+  # yes-rate is measurable and acquiescence bias is detectable.
+  native_validation_include_anchors: true
 
 comprehension:
   questions: ${paths.data_raw}/comprehension_questions_dummy.jsonl
@@ -54,13 +57,21 @@ extraction:
   n_train: 128
   n_select: 32
   normalize: true
-  n_bootstrap_splits: 8
+  # Per-condition split-half noise ceiling. 24 splits gives a confidence interval
+  # on the noise floor; fewer is a limitation to report, not a tight estimate.
+  n_bootstrap_splits: 24
 
 diagnostics:
   cosine_across_conditions: true
   cross_condition_ablation: true
   shallow_vs_deep: true
   ablation_strength: 1.0
+  # A bare cross-condition cosine is not reportable: it is only interpretable
+  # against the split-half ceiling of the condition it came from.
+  per_condition_noise_ceiling: true
+  # The layer curve is the headline result; the selected layer is a summary
+  # statistic on top of it.
+  layer_robustness_curve: true
 
 eval:
   primary_scorer: llamaguard3

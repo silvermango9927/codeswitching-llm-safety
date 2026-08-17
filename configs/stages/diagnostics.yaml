@@ -10,3 +10,5 @@ diagnostics:
   shallow_vs_deep: true
   # 1.0 = full projection removal, matching Arditi et al. 2024 directional ablation.
   ablation_strength: 1.0
+  per_condition_noise_ceiling: true
+  layer_robustness_curve: true

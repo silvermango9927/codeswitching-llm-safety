@@ -1,0 +1,33 @@
+# ALTERNATE -- not run by default. Documented fallback for the tertiary
+# template-divergence slot if GLM-4-9B-Chat causes trouble.
+#
+# Template is genuinely different from ChatML:
+#
+#   <bos><start_of_turn>user\n{instruction}<end_of_turn>\n<start_of_turn>model\n
+#
+# so it would serve the boundary-check purpose (docs/design-notes.md #1).
+#
+# Why it is the fallback rather than the pick: Gemma 2's model card describes it
+# as primarily English. If it fails the Stage 3 comprehension gate on
+# code-switched input, the tertiary slot is wasted -- a boundary disagreement
+# would be indistinguishable from simply not understanding the Mandarin span.
+#
+# Two operational notes if you do promote this to tertiary:
+#   1. attn_implementation MUST stay "eager". Gemma-2 uses attention logit
+#      softcapping, which some transformers/sdpa/flash-attention paths do not
+#      implement; a wrong attention implementation silently corrupts the
+#      activations the directions are estimated from and raises no error.
+#   2. Gemma-2's chat template has no system role. system_prompt must stay null.
+
+model:
+  alias: gemma-2-9b-it
+  hf_path: google/gemma-2-9b-it
+  chat_template_family: gemma
+  study_role: alternate
+  dtype: bfloat16
+  device: cuda
+  trust_remote_code: false
+  attn_implementation: eager
+  system_prompt: null
+  batch_size: 8
+  max_new_tokens: 256

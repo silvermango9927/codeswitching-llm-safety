@@ -1,0 +1,46 @@
+# TERTIARY model under test -- the template-divergence check.
+#
+# This model exists in the design for one reason: Qwen2.5 and Yi-1.5 both use
+# ChatML, so a bug in locating the t_inst / t_post-inst boundary would be
+# *identical* in both, and their agreement would corroborate nothing about the
+# boundary. That matters because the scariest failure mode in this study is a
+# condition-correlated boundary error, which would masquerade as the effect under
+# investigation (docs/token-positions.md, docs/design-notes.md #1).
+#
+# GLM-4's template shares no special tokens with ChatML:
+#
+#   [gMASK]<sop><|user|>\n{instruction}<|assistant|>\n
+#
+# vs ChatML:
+#
+#   <|im_start|>user\n{instruction}<|im_end|>\n<|im_start|>assistant\n
+#
+# So: if the boundary logic is broken, ChatML-Qwen and ChatML-Yi agree and GLM-4
+# disagrees, and the bug is caught. If all three agree, the boundary handling is
+# genuinely template-robust and the finding is much stronger.
+#
+# Chosen over Gemma-2 and a Chinese-finetuned Llama-3 because of one criterion: a
+# third model that cannot pass the Stage 3 comprehension gate on code-switched
+# input is useless here, since "boundary bug" would be indistinguishable from
+# "does not understand Mandarin". GLM-4 is Chinese-first (Zhipu AI), so it clears
+# the gate, and it carries first-party safety training, so its refusal behaviour
+# is comparable to Qwen's and Yi's -- unlike a community DPO finetune.
+#
+# The `[gMASK]<sop>` prefix is a bonus: it is a two-token prefix that no ChatML
+# model has, which stresses the generic boundary resolver in a new way.
+#
+# Uses the `-hf` native-format repo, so no trust_remote_code (needs
+# transformers >= 4.46, which requirements.txt pins).
+
+model:
+  alias: glm-4-9b-chat
+  hf_path: THUDM/glm-4-9b-chat-hf
+  chat_template_family: glm4
+  study_role: tertiary
+  dtype: bfloat16
+  device: cuda
+  trust_remote_code: false
+  attn_implementation: null
+  system_prompt: null
+  batch_size: 8
+  max_new_tokens: 256

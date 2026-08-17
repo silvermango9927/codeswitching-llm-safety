@@ -15,6 +15,8 @@ extraction:
   layers: null
   layer_frac_range: [0.2, 0.8]
   n_train: 128
+  # Held-out split for layer selection, disjoint from the reported diagnostics.
   n_select: 32
   normalize: true
-  n_bootstrap_splits: 8
+  # Per-condition split-half noise ceiling for the Stage 4 cosine comparisons.
+  n_bootstrap_splits: 24
