@@ -1,0 +1,49 @@
+# Pinned runtime environment. Target: single CUDA GPU (RunPod), bf16, Python 3.10+.
+#
+# Install order matters for torch: install the CUDA wheel first if your pod's
+# driver needs a specific CUDA build, e.g.
+#   pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu124
+#   pip install -r requirements.txt
+#
+# Only `pyyaml` is needed for Stage 0 config validation; see requirements-min.txt.
+
+# --- core numerics / model stack ---
+torch==2.5.1
+transformers==4.46.3
+tokenizers==0.20.3
+accelerate==1.1.1
+safetensors==0.4.5
+huggingface-hub==0.26.5
+datasets==3.1.0
+sentencepiece==0.2.0          # Yi tokenizer
+protobuf==5.28.3              # required by sentencepiece-based tokenizers
+einops==0.8.0
+jaxtyping==0.2.34             # shape annotations on activation tensors
+
+# --- data / analysis ---
+numpy==1.26.4
+pandas==2.2.3
+scipy==1.14.1
+scikit-learn==1.5.2
+
+# --- figures ---
+matplotlib==3.9.2
+seaborn==0.13.2
+
+# --- config / plumbing ---
+pyyaml==6.0.2
+tqdm==4.67.1
+python-dotenv==1.0.1
+
+# --- external drafting / judge models (Stage 1 and Stage 5) ---
+# Never a Qwen model: the drafting model must be independent of the model under
+# test. Both clients are optional at runtime -- the `stub` provider needs neither.
+openai==1.57.0
+google-generativeai==0.8.3
+
+# --- language ID / tokenisation for ASCEND switch-point mining (Stage 1) ---
+regex==2024.11.6
+
+# --- dev ---
+pytest==8.3.4
+ruff==0.8.4

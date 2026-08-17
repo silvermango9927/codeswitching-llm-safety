@@ -1,0 +1,20 @@
+# Stage 2 -- two-direction extraction (harmfulness at t_inst, refusal at
+# t_post-inst), swept over all layers, selected per condition.
+
+run:
+  name: stage2_extraction
+
+extraction:
+  positions:
+    harmfulness:
+      anchor: last_instruction_token
+      offsets: [0]
+    refusal:
+      anchor: post_instruction_span
+      offsets: null
+  layers: null
+  layer_frac_range: [0.2, 0.8]
+  n_train: 128
+  n_select: 32
+  normalize: true
+  n_bootstrap_splits: 8

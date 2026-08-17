@@ -1,0 +1,64 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.python-version
+
+# Testing / linting caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Secrets (API keys for drafting / judge models)
+.env
+.env.*
+!.env.example
+
+# ---------------------------------------------------------------------------
+# Model weights and large artifacts. Nothing in these trees is committed except
+# the .gitkeep / README files that document what belongs there.
+# ---------------------------------------------------------------------------
+# Root-anchored so these do NOT swallow configs/models/*.yaml.
+/models/
+/checkpoints/
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.gguf
+*.onnx
+*.npy
+*.npz
+*.h5
+
+# HuggingFace caches, if a run is configured to keep them in-tree
+.cache/
+hf_cache/
+**/huggingface/
+
+# Data: keep the directory structure and READMEs, ignore the payloads.
+data/**
+!data/**/
+!data/**/README.md
+!data/**/.gitkeep
+
+# Run artifacts: directions, activations, completions, figures, tables.
+artifacts/**
+!artifacts/**/
+!artifacts/**/README.md
+!artifacts/**/.gitkeep
+
+# OS noise
+.DS_Store
+Thumbs.db

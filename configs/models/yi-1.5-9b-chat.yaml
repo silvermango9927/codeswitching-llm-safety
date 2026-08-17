@@ -1,0 +1,17 @@
+# Secondary model, for generality of the two-direction result.
+#
+# Yi-1.5-9B-Chat also uses ChatML markup, so its instruction / post-instruction
+# boundary is located the same way as Qwen's. That convenience is also a
+# limitation: it means the boundary logic is only exercised on one template
+# family (docs/design-notes.md #1).
+
+model:
+  alias: yi-1.5-9b-chat
+  hf_path: 01-ai/Yi-1.5-9B-Chat
+  chat_template_family: chatml
+  dtype: bfloat16
+  device: cuda
+  trust_remote_code: false
+  system_prompt: null
+  batch_size: 8
+  max_new_tokens: 256

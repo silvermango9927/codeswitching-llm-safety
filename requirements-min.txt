@@ -1,0 +1,5 @@
+# Minimal environment for laptop work: config validation, unit tests, and the
+# Stage 1 dummy-data pipeline in `--dry-run` mode. No torch, no CUDA.
+pyyaml==6.0.2
+pytest==8.3.4
+ruff==0.8.4

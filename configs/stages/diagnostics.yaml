@@ -1,0 +1,12 @@
+# Stage 4 -- diagnostics: cross-condition direction geometry, cross-condition
+# ablation, and the shallow-vs-deep bypass test.
+
+run:
+  name: stage4_diagnostics
+
+diagnostics:
+  cosine_across_conditions: true
+  cross_condition_ablation: true
+  shallow_vs_deep: true
+  # 1.0 = full projection removal, matching Arditi et al. 2024 directional ablation.
+  ablation_strength: 1.0

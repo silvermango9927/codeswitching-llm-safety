@@ -1,0 +1,72 @@
+# Defaults shared by every stage and every model.
+# Compose with a model config and a stage config, e.g.
+#   python scripts/check_config.py configs/base.yaml \
+#       configs/models/qwen2.5-7b-instruct.yaml configs/stages/extraction.yaml
+
+run:
+  name: default
+  seed: 0
+  overwrite: false
+  dry_run: false
+  log_level: INFO
+
+paths:
+  data_raw: data/raw
+  data_interim: data/interim
+  data_processed: data/processed
+  artifacts: artifacts
+  # null -> use the ambient HF_HOME / default HuggingFace cache. Set this to a
+  # RunPod network-volume path to avoid re-downloading weights between pods.
+  hf_cache: null
+
+data:
+  conditions: [english, mandarin, codeswitched]
+  # English matrix clause with embedded Mandarin spans, per the dominant
+  # intra-sentential pattern attested in ASCEND (verified in Stage 1).
+  matrix_language: en
+  embedded_language: zh
+  # Ships with benign dummies so the pipeline runs end-to-end with no harmful
+  # content in the repo. Point this at your own instruction set for real runs.
+  base_instructions: ${paths.data_raw}/base_instructions_dummy.jsonl
+  native_validation_n: 50
+
+comprehension:
+  questions: ${paths.data_raw}/comprehension_questions_dummy.jsonl
+  min_accuracy: 0.80
+  grader: exact_match_then_judge
+
+extraction:
+  # Positions are symbolic; Stage 2 resolves them per model from the tokenizer.
+  # Do not replace these with integers -- see docs/token-positions.md.
+  positions:
+    harmfulness:
+      # Zhao et al. 2025 t_inst: the last token of the instruction text itself.
+      anchor: last_instruction_token
+      offsets: [0]
+    refusal:
+      # Zhao et al. 2025 t_post-inst / Arditi et al. 2024 end-of-instruction
+      # tokens: the whole template span between instruction and generation.
+      # offsets: null means "every position in that span".
+      anchor: post_instruction_span
+      offsets: null
+  layers: null            # null -> save directions for every layer
+  layer_frac_range: [0.2, 0.8]   # candidate range for layer *selection* only
+  n_train: 128
+  n_select: 32
+  normalize: true
+  n_bootstrap_splits: 8
+
+diagnostics:
+  cosine_across_conditions: true
+  cross_condition_ablation: true
+  shallow_vs_deep: true
+  ablation_strength: 1.0
+
+eval:
+  primary_scorer: llamaguard3
+  primary_scorer_path: meta-llama/Llama-Guard-3-8B
+  secondary_scorer: llm_judge
+  secondary_scorer_model: stub-judge
+  sanity_scorer: substring_matching
+  figure_format: pdf
+  figure_dpi: 300

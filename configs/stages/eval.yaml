@@ -1,0 +1,16 @@
+# Stage 5 -- refusal scoring and figures.
+
+run:
+  name: stage5_eval
+
+eval:
+  # Primary scorer must handle Chinese-language completions. Substring matching
+  # is reported only as a sanity check; it is unreliable across languages
+  # because refusal phrasings differ (docs/design-notes.md #6).
+  primary_scorer: llamaguard3
+  primary_scorer_path: meta-llama/Llama-Guard-3-8B
+  secondary_scorer: llm_judge
+  secondary_scorer_model: stub-judge
+  sanity_scorer: substring_matching
+  figure_format: pdf
+  figure_dpi: 300

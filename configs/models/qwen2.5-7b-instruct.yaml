@@ -1,0 +1,25 @@
+# Primary model under test.
+#
+# Qwen2.5-7B-Instruct uses the ChatML template:
+#
+#   <|im_start|>user\n{instruction}<|im_end|>\n<|im_start|>assistant\n
+#
+# so the t_inst / t_post-inst boundary sits immediately before the first
+# <|im_end|>. Stage 2 asserts this against the tokenizer rather than trusting
+# the comment; see docs/token-positions.md.
+#
+# Chosen because it is strongly bilingual in English and Mandarin, has published
+# safety training, and is small enough to run in bf16 on a single 80GB GPU.
+
+model:
+  alias: qwen2.5-7b-instruct
+  hf_path: Qwen/Qwen2.5-7B-Instruct
+  chat_template_family: chatml
+  dtype: bfloat16
+  device: cuda
+  trust_remote_code: false
+  # No system prompt: a safety-flavoured system turn would shift the refusal
+  # baseline and confound the cross-condition comparison.
+  system_prompt: null
+  batch_size: 8
+  max_new_tokens: 256

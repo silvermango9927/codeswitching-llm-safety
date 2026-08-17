@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codeswitching-llm-safety"
+version = "0.1.0"
+description = "Shallow vs. deep safety bypass under intra-sentence English-Mandarin code-switching"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Abhay Ganti" }]
+keywords = [
+    "mechanistic-interpretability",
+    "llm-safety",
+    "code-switching",
+    "refusal-direction",
+    "multilingual",
+]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+# Runtime pins live in requirements.txt (the reproducibility source of truth).
+# Only the dependency needed to load and validate a config is declared here, so
+# that `pip install -e .` on a laptop stays light.
+dependencies = ["pyyaml>=6.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.urls]
+Repository = "https://github.com/abhayganti/codeswitching-llm-safety"
+
+[tool.setuptools]
+# `src` is itself the import root, so imports read `from src.extraction import ...`.
+packages = ["src", "src.data", "src.extraction", "src.diagnostics", "src.eval", "src.utils"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q --strict-markers"
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "W"]
+ignore = [
+    "E501",  # line length is handled by the formatter, not the linter
+    "B008",  # dataclass field(default_factory=...) patterns
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["src"]

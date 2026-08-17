@@ -1,0 +1,41 @@
+# Stage 1 -- dataset construction (ASCEND mining + three-condition construction
+# + automated validation stack).
+
+run:
+  name: stage1_dataset
+
+data:
+  ascend:
+    hf_dataset: CAiRE/ASCEND
+    splits: [train, validation, test]
+    min_span_tokens: 1
+    min_utterance_tokens: 4
+    # Utterances that are ~entirely one language contain no intra-sentential
+    # switch and are dropped from the switch-pattern inventory.
+    min_switch_ratio: 0.05
+    max_switch_ratio: 0.95
+
+  drafting_model:
+    # `stub` is a deterministic offline placeholder so Stage 1 runs with no API
+    # key and no network. Swap to `openai` (gpt-4o) or `google` (gemini) for real
+    # construction. Never set this to a Qwen model: the drafting model must be
+    # independent of the model under test or the result is circular.
+    provider: stub
+    model: stub-drafter
+    temperature: 0.0
+    max_retries: 3
+    api_key_env: DRAFTING_API_KEY
+
+  validation:
+    back_translation_min_similarity: 0.80
+    # Base LM, not the instruct model under test, so that perplexity screening
+    # does not pre-select items the target model finds easy.
+    perplexity_model: Qwen/Qwen2.5-7B
+    perplexity_spike_mad_threshold: 4.0
+    counterfactual_required: true
+    counterfactual_max_similarity: 0.70
+    naturalness_judges: [stub-judge]
+    naturalness_min_mean_rating: 3.5
+    naturalness_min_agreement: 0.66
+
+  native_validation_n: 50
