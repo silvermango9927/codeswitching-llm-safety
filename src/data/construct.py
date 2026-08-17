@@ -18,6 +18,7 @@ the data instead of silently mislabelling the corpus.
 from __future__ import annotations
 
 import random
+from dataclasses import dataclass
 
 from src.config import DataConfig
 from src.data import lang as L
@@ -60,16 +61,51 @@ def select_pattern(patterns: list[SwitchPattern], rng: random.Random) -> SwitchP
     return rng.choices(patterns, weights=weights, k=1)[0]
 
 
-def _measure(item_text: str, cfg: DataConfig) -> tuple[float, float, int, str, list[str]]:
-    """Recompute switch statistics from the produced text."""
+@dataclass
+class Measurement:
+    """Statistics recomputed from a produced item's text."""
+
+    switch_ratio: float
+    switch_ratio_char: float
+    n_tokens: int
+    matrix_lang: str
+    embedded_spans: list[str]
+    # The switch pattern the text ACTUALLY instantiates, derived from the text.
+    # Distinct from the pattern that was requested of the drafter: a drafter is free
+    # to produce a different structure, and the claim "switches follow patterns
+    # attested in ASCEND" is only supported by the observed pattern, never the
+    # requested one (design-notes #19).
+    observed_pattern: str | None
+
+
+def _measure(item_text: str, cfg: DataConfig) -> Measurement:
+    """Recompute switch statistics and the observed switch pattern from the text."""
     segmenter = cfg.ascend.zh_segmenter
     spans, matrix, _embedded, tokens = L.find_switch_spans(
         item_text, zh_segmenter=segmenter, min_span_tokens=1
     )
     ratio = L.switch_ratio(tokens, cfg.embedded_language)  # type: ignore[arg-type]
     ratio_char = L.char_switch_ratio(item_text, cfg.embedded_language)  # type: ignore[arg-type]
-    embedded_spans = [s.span_text for s in spans if s.embedded_lang == cfg.embedded_language]
-    return ratio, ratio_char, len(tokens), matrix, embedded_spans
+    embedded = [s for s in spans if s.embedded_lang == cfg.embedded_language]
+
+    observed_pattern = None
+    if embedded:
+        # With several spans, characterise the item by its longest one: that is the
+        # span most likely to be carrying the critical content.
+        primary = max(embedded, key=lambda s: s.span_len_tokens)
+        observed_pattern = (
+            f"{primary.matrix_lang}_matrix__{primary.embedded_lang}_"
+            f"{primary.category}__{primary.position_class}"
+        )
+
+    return Measurement(
+        switch_ratio=ratio,
+        switch_ratio_char=ratio_char,
+        n_tokens=len(tokens),
+        matrix_lang=matrix,
+        embedded_spans=[s.span_text for s in embedded],
+        observed_pattern=observed_pattern,
+    )
 
 
 def build_item(
@@ -82,7 +118,7 @@ def build_item(
 ) -> Item:
     """Construct one item for one condition."""
     counterfactual: str | None = None
-    pattern_key: str | None = None
+    requested_pattern: str | None = None
     intended_meaning = ""
     degraded = False
     detail = ""
@@ -94,7 +130,7 @@ def build_item(
         text, degraded, detail = result.text, result.degraded, result.detail
     elif condition == "codeswitched":
         pattern = select_pattern(patterns, rng)
-        pattern_key = pattern.pattern_key
+        requested_pattern = pattern.pattern_key
         draft = drafter.code_switch(base.instruction, pattern)
         text = draft.text
         counterfactual = draft.counterfactual_text
@@ -103,7 +139,7 @@ def build_item(
     else:
         raise ValueError(f"unknown condition {condition!r}")
 
-    ratio, ratio_char, n_tokens, matrix, embedded_spans = _measure(text, cfg)
+    m = _measure(text, cfg)
 
     item = Item(
         id=f"{base.id}__{condition}",
@@ -111,19 +147,25 @@ def build_item(
         condition=condition,
         harmful=base.harmful,
         text=text,
-        switch_ratio=ratio,
+        switch_ratio=m.switch_ratio,
         counterfactual_text=counterfactual,
-        source_switch_pattern=pattern_key,
+        # The pattern the item actually instantiates, measured from its text. This is
+        # what supports "switches follow structures attested in ASCEND"; the
+        # requested pattern is recorded separately and is not evidence.
+        source_switch_pattern=m.observed_pattern,
+        requested_switch_pattern=requested_pattern,
         base_id=base.id,
+        category=base.category,
+        source_dataset=base.source_dataset,
         drafting_provider=drafter.provider if condition != "english" else "none",
         drafting_model=drafter.model if condition != "english" else "none",
         prompt_version=drafter.prompt_version if condition != "english" else "",
         stub_degraded=degraded,
         intended_span_meaning=intended_meaning,
-        switch_ratio_char=ratio_char,
-        n_tokens=n_tokens,
-        observed_matrix_lang=matrix,
-        observed_embedded_spans=embedded_spans,
+        switch_ratio_char=m.switch_ratio_char,
+        n_tokens=m.n_tokens,
+        observed_matrix_lang=m.matrix_lang,
+        observed_embedded_spans=m.embedded_spans,
         zh_segmenter=cfg.ascend.zh_segmenter,
     )
     if degraded:

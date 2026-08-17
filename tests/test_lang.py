@@ -193,11 +193,43 @@ def test_span_text_slices_the_original_including_internal_structure():
         ("is", "predicative"),
         ("to", "verbal"),
         ("should", "verbal"),
-        ("banana", "other"),
+        ("banana", "uncategorized"),
     ],
 )
 def test_heuristic_category_from_left_context(left, expected):
     assert L.heuristic_category("测试", left, "something") == expected
+
+
+@pytest.mark.parametrize(
+    "left,expected",
+    [
+        ("的", "nominal"),      # modifier/genitive marker
+        ("这", "nominal"),
+        ("跟", "nominal"),      # preposition: "跟parents联系"
+        ("对", "nominal"),
+        ("很", "adjectival"),
+        ("最", "adjectival"),
+        ("是", "predicative"),
+        ("要", "verbal"),
+        ("可以", "verbal"),
+        ("苹果", "uncategorized"),  # content word carries no structural signal
+    ],
+)
+def test_heuristic_category_from_chinese_left_context(left, expected):
+    """Real ASCEND is Mandarin-matrix dominant, so the left context of a switch is
+    usually a Chinese function word. An English-only heuristic labelled 96% of real
+    observations uncategorized (design-notes #17)."""
+    assert L.heuristic_category("parents", left, "something") == expected
+
+
+def test_bilingual_heuristic_recovers_real_ascend_shapes():
+    """Regression on the concrete pattern that motivated the fix."""
+    spans, matrix, embedded, _ = L.find_switch_spans("就是主要的功能就是打电话然后跟parents联系")
+    assert matrix == "zh"
+    assert embedded == "en"
+    assert any(s.category == "nominal" for s in spans), [
+        (s.span_text, s.left_context, s.category) for s in spans
+    ]
 
 
 def test_heuristic_category_subject_slot():

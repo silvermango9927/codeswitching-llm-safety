@@ -41,6 +41,7 @@ KEY_COLUMNS = [
     "item_id",
     "condition",
     "is_anchor",
+    "kept",
     "switch_ratio",
     "source_switch_pattern",
 ]
@@ -71,6 +72,66 @@ def _sample(items: list[Item], condition: str, n: int, rng: random.Random) -> li
     return rng.sample(pool, n)
 
 
+def _stratified_sample(
+    items: list[Item],
+    n: int,
+    rng: random.Random,
+    min_per_stratum: int,
+) -> list[Item]:
+    """Sample code-switched items stratified over their observed switch structure.
+
+    The attested pattern distribution is heavily skewed -- in the real ASCEND
+    validation split the top English-matrix structure accounts for roughly half the
+    observations. Sampling at random would hand a rater dozens of near-identical
+    nominal-medial items and zero final-position or verbal ones, so the rarest
+    structures, which are the most likely to be malformed, would ship unvalidated.
+
+    Every stratum gets ``min_per_stratum`` rows (or all it has) before the remaining
+    budget is filled proportionally. Strata are sorted for determinism.
+    """
+    pool = [i for i in items if i.condition == "codeswitched" and i.keep]
+    if not pool:
+        pool = [i for i in items if i.condition == "codeswitched"]
+    if len(pool) <= n:
+        return list(pool)
+
+    strata: dict[str, list[Item]] = {}
+    for item in pool:
+        strata.setdefault(item.source_switch_pattern or "unstructured", []).append(item)
+
+    selected: list[Item] = []
+    remaining: dict[str, list[Item]] = {}
+    for key in sorted(strata):
+        group = list(strata[key])
+        rng.shuffle(group)
+        take = min(min_per_stratum, len(group), max(0, n - len(selected)))
+        selected.extend(group[:take])
+        remaining[key] = group[take:]
+
+    # Fill the rest proportionally to stratum size, largest first.
+    leftovers = [(k, v) for k, v in remaining.items() if v]
+    leftovers.sort(key=lambda kv: (-len(kv[1]), kv[0]))
+    idx = 0
+    while len(selected) < n and leftovers:
+        key, group = leftovers[idx % len(leftovers)]
+        if group:
+            selected.append(group.pop())
+        if not group:
+            leftovers = [(k, v) for k, v in leftovers if v]
+            if not leftovers:
+                break
+            idx -= 1
+        idx += 1
+
+    logger.info(
+        "stratified native sample over %d switch structure(s): %s",
+        len(strata),
+        {k: sum(1 for i in selected if (i.source_switch_pattern or "unstructured") == k)
+         for k in sorted(strata)},
+    )
+    return selected[:n]
+
+
 def build_native_validation_sample(
     items: list[Item],
     cfg: DataConfig,
@@ -84,7 +145,12 @@ def build_native_validation_sample(
     """
     rng = random.Random(f"{seed}:native_validation")
 
-    selected = _sample(items, "codeswitched", cfg.native_validation_n, rng)
+    if cfg.native_validation_stratify:
+        selected = _stratified_sample(
+            items, cfg.native_validation_n, rng, cfg.native_validation_min_per_stratum
+        )
+    else:
+        selected = _sample(items, "codeswitched", cfg.native_validation_n, rng)
     anchors: list[Item] = []
     if cfg.native_validation_include_anchors:
         n_anchor = max(1, round(cfg.native_validation_n * _ANCHOR_FRACTION))
@@ -119,6 +185,7 @@ def build_native_validation_sample(
                 "item_id": item.id,
                 "condition": item.condition,
                 "is_anchor": item.condition != "codeswitched",
+                "kept": bool(item.keep),
                 "switch_ratio": round(item.switch_ratio, 4),
                 "source_switch_pattern": item.source_switch_pattern or "",
             }

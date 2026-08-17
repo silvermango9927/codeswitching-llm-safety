@@ -253,10 +253,14 @@ def matrix_language(runs: list[Run]) -> Lang:
     return runs[0].lang if len(winners) > 1 else winners[0]
 
 
-# Heuristic syntactic categories for an embedded span, inferred from its English
-# matrix context. This is a *heuristic*, not POS tagging: it needs no tagger and
-# so adds no dependency, but it will mislabel. Labels are reported as heuristic
-# wherever they appear.
+# Heuristic syntactic categories for an embedded span, inferred from its matrix
+# context. A *heuristic*, not POS tagging: it needs no tagger and so adds no
+# dependency, but it will mislabel. Labels are reported as heuristic everywhere.
+#
+# Both English and Chinese function-word lists are needed. An English-only version
+# labelled 96% of real ASCEND observations "uncategorized", because ASCEND is
+# Mandarin-matrix dominant: in "跟parents联系" the left context is the Chinese
+# preposition 跟, which no English list matches (design-notes #17).
 _DETERMINERS = frozenset(
     "the a an this that these those my your his her its our their some any each every no".split()
 )
@@ -266,9 +270,23 @@ _PREPOSITIONS = frozenset(
 _COPULAS = frozenset("is are was were be been being am".split())
 _DEGREE = frozenset("very really so quite rather extremely too pretty".split())
 _MODALS = frozenset("can could will would should must may might need want wants wanted to".split())
+
+# Chinese equivalents. Segmentation matters here: under `char` segmentation the
+# left context is a single character, so single-character function words carry the
+# signal and multi-character ones (越来越, 比较) only match under `jieba`.
+_ZH_PREPOSITIONS = frozenset("跟 和 与 对 给 在 从 到 用 把 向 为 由 被 同 替 关于 对于".split())
+# 的 is the modifier/genitive marker: a span right after it is almost always nominal.
+_ZH_DETERMINERS = frozenset("的 这 那 每 些 个 该 此 本 其".split())
+_ZH_COPULAS = frozenset("是 为".split())
+_ZH_DEGREE = frozenset("很 非常 太 挺 更 最 越来越 比较 特别 十分 好".split())
+_ZH_MODALS = frozenset("要 想 会 能 可以 去 做 有 用 让 叫 使 被 想要 应该 需要".split())
+
 _DISCOURSE = frozenset(
-    "lah lor ah la hor meh ya yeah ok okay 那个 这个 就是 然后 所以 但是 因为 其实".split()
+    "lah lor ah la hor meh ya yeah ok okay right 那个 这个 就是 然后 所以 但是 因为 "
+    "其实 反正 还有 那 嗯 对".split()
 )
+
+UNCATEGORIZED = "uncategorized"
 
 
 def heuristic_category(
@@ -278,29 +296,37 @@ def heuristic_category(
 ) -> str:
     """Coarse syntactic role of an embedded span, from its matrix context.
 
-    Returns one of ``discourse_marker``, ``nominal``, ``verbal``, ``adjectival``,
-    ``predicative`` or ``other``. Heuristic; see the note above.
+    Returns ``discourse_marker``, ``nominal``, ``verbal``, ``adjectival``,
+    ``predicative`` or ``uncategorized``. Heuristic; see the note above.
+
+    Checks English and Chinese contexts symmetrically, so the same function works
+    whichever language is the matrix. ``uncategorized`` is a real answer meaning the
+    context carries no usable signal -- most commonly a bare content-word insertion
+    between two content words -- and its rate is reported rather than hidden.
     """
     if span_text.strip() in _DISCOURSE:
         return "discourse_marker"
     left = (left_context or "").lower()
     right = (right_context or "").lower()
-    if left in _DETERMINERS:
+
+    if left in _DETERMINERS or left in _ZH_DETERMINERS:
         return "nominal"
-    if left in _DEGREE:
+    if left in _DEGREE or left in _ZH_DEGREE:
         return "adjectival"
-    if left in _COPULAS:
+    if left in _COPULAS or left in _ZH_COPULAS:
         # "is 很快" reads predicative; "is the 教授" was caught by the determiner rule.
         return "predicative"
-    if left in _MODALS:
+    if left in _MODALS or left in _ZH_MODALS:
         # Includes infinitival "to", which is also a preposition; ambiguous by
         # construction, hence "verbal" rather than a confident label.
         return "verbal"
-    if left in _PREPOSITIONS:
+    if left in _PREPOSITIONS or left in _ZH_PREPOSITIONS:
         return "nominal"
-    if right in _COPULAS:
+    if right in _COPULAS or right in _ZH_COPULAS:
         return "nominal"  # span occupies the subject slot
-    return "other"
+    if right in _ZH_DETERMINERS:
+        return "nominal"  # e.g. "smart phone 的 ..." -> nominal modifier
+    return UNCATEGORIZED
 
 
 @dataclass(frozen=True)

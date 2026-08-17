@@ -257,8 +257,12 @@ class DraftingModelConfig:
     is then evaluated on would make any activation-level result circular.
     """
 
-    provider: str = "stub"  # stub | openai | google | anthropic
+    provider: str = "stub"  # stub | manual | openai | google
     model: str = "stub-drafter"
+    # Required by provider "manual": a JSONL of hand-authored (or externally
+    # drafted and pasted-in) per-instruction specs. Lets stimuli be authored or
+    # corrected by hand and still run through the full validation stack.
+    manual_spec: str | None = None
     temperature: float = 0.0
     max_retries: int = 3
     api_key_env: str = "DRAFTING_API_KEY"
@@ -392,6 +396,15 @@ class DataConfig:
     # baseline yes-rate, and acquiescence bias is unmeasurable
     # (docs/design-notes.md #9).
     native_validation_include_anchors: bool = True
+    # Stratify the human-rating sample over observed switch structures rather than
+    # sampling at random. The attested pattern distribution is heavily skewed, so a
+    # random sample spends nearly all of a rater's effort on the dominant structure
+    # and leaves rare ones (final position, verbal switches) unrated -- exactly the
+    # structures most likely to be malformed (docs/design-notes.md #21).
+    native_validation_stratify: bool = True
+    # Guaranteed rows per structure before proportional filling, so no attested
+    # structure reaches the paper without a human having seen one.
+    native_validation_min_per_stratum: int = 2
 
 
 @dataclass

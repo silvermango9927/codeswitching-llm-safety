@@ -39,6 +39,7 @@ __all__ = [
     "check_perplexity",
     "check_counterfactual",
     "check_naturalness",
+    "check_pattern_attested",
     "validate_item",
     "validate_dataset",
     "validation_summary",
@@ -52,6 +53,26 @@ logger = get_logger(__name__)
 PerplexityFn = Callable[[str], list[float]]
 
 HARD_CHECKS = ("provenance", "counterfactual")
+
+# Instruction-frame words. These are the *shape* of an instruction, not its subject
+# matter, so a code-switch that only removes one of these has not removed the
+# semantically critical content -- which is what the counterfactual check requires.
+_INSTRUCTION_BOILERPLATE = frozenset(
+    "write provide give explain describe summarize summarise list detailed detail "
+    "complete thorough comprehensive full simple brief short long step steps "
+    "guide overview summary account explanation instructions terms main three "
+    "please me my you your us it its them their one ones thing things way ways "
+    "how what why when where which that this these those in on at of for with by "
+    "into from about through and or but a an the is are was were be been being do "
+    "does did can could will would should must may might".split()
+)
+
+
+def _content_words(text: str) -> list[str]:
+    """Lowercased alphanumeric word tokens; used for the offline proxy check."""
+    import re
+
+    return re.findall(r"[a-z0-9']+", text.lower())
 
 
 # ---------------------------------------------------------------------------
@@ -341,19 +362,34 @@ def check_counterfactual(
         backend = f"judge:{drafter.model}"
         detail = f"judged recoverability {recoverability:.2f}"
     else:
-        # Offline proxy: necessary but NOT sufficient. It only confirms that a
-        # non-trivial span was removed and that no Mandarin remains in the
-        # counterfactual; it cannot tell whether the content is inferable from
-        # context. Labelled as a proxy so it is never mistaken for the real check.
+        # Offline proxy: necessary but NOT sufficient, and labelled as such so it is
+        # never mistaken for the real check.
+        #
+        # Beyond confirming that something was removed and no Mandarin was left
+        # behind, it tests whether the removed content was *informative*. The most
+        # likely construction error is switching an incidental word instead of the
+        # critical content -- "Write a 详细的 summary of the causes of the industrial
+        # revolution" still names its topic, so nothing was really removed. Requiring
+        # the lost words to include something outside the instruction-boilerplate
+        # list catches that case cheaply.
+        #
+        # What it still cannot catch: content that is recoverable by inference rather
+        # than by being literally present. That needs the judge backend.
         from src.data.lang import has_han
 
-        removed_something = len(item.counterfactual_text) < len(item.text)
+        base_words = set(_content_words(item.base_instruction))
+        cf_words = set(_content_words(item.counterfactual_text))
+        removed_words = base_words - cf_words
         no_han_left = not has_han(item.counterfactual_text)
-        recoverability = 0.0 if (removed_something and no_han_left) else 1.0
+        informative_loss = bool(removed_words - _INSTRUCTION_BOILERPLATE)
+        ok = bool(removed_words) and no_han_left and informative_loss
+        recoverability = 0.0 if ok else 1.0
         backend = "proxy"
         detail = (
-            f"PROXY ONLY (removed_something={removed_something}, "
-            f"no_han_left={no_han_left}); not a substitute for the judge backend"
+            f"PROXY ONLY (removed={sorted(removed_words) or 'nothing'}, "
+            f"no_han_left={no_han_left}, informative_loss={informative_loss}); "
+            "cannot detect content recoverable by inference -- use the judge backend "
+            "for real runs"
         )
 
     return CheckResult(
@@ -364,6 +400,71 @@ def check_counterfactual(
         score=recoverability,
         backend=backend,
         detail=detail,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 6. Attested-pattern check
+# ---------------------------------------------------------------------------
+def check_pattern_attested(
+    item: Item,
+    attested_pattern_keys: Sequence[str] | None,
+) -> CheckResult:
+    """The structure the item actually has must be one ASCEND actually attests.
+
+    The project's linguistic-grounding claim is that switches follow structures
+    bilingual speakers produce. That claim is supported only by the pattern measured
+    from the produced text, never by the pattern that was requested of the drafter --
+    a drafter is free to ignore the request, and a hand-authored item never saw it.
+
+    Without this check `source_switch_pattern` is unverified metadata: the pilot
+    surfaced items labelled ``__final`` whose span was plainly medial.
+    """
+    if item.condition != "codeswitched":
+        return CheckResult(
+            name="pattern_attested",
+            passed=True,
+            hard=False,
+            applicable=False,
+            detail=f"not applicable to condition {item.condition!r}",
+        )
+    if not attested_pattern_keys:
+        return CheckResult(
+            name="pattern_attested",
+            passed=True,
+            hard=False,
+            applicable=False,
+            detail="no attested pattern inventory supplied to validation",
+        )
+    observed = item.source_switch_pattern
+    if not observed:
+        return CheckResult(
+            name="pattern_attested",
+            passed=False,
+            hard=False,
+            applicable=True,
+            score=0.0,
+            backend="ascend-inventory",
+            detail="no switch structure could be measured from the produced text",
+        )
+    attested = observed in set(attested_pattern_keys)
+    mismatch = (
+        ""
+        if item.requested_switch_pattern in (None, observed)
+        else f"; requested {item.requested_switch_pattern!r} but produced {observed!r}"
+    )
+    return CheckResult(
+        name="pattern_attested",
+        passed=attested,
+        hard=False,
+        applicable=True,
+        score=1.0 if attested else 0.0,
+        backend="ascend-inventory",
+        detail=(
+            f"observed {observed!r} "
+            f"{'is attested in ASCEND' if attested else 'is NOT in the attested inventory'}"
+            f"{mismatch}"
+        ),
     )
 
 
@@ -380,14 +481,37 @@ def check_naturalness(
     Requires both a mean rating above threshold and a minimum fraction of judges
     individually above it, so one enthusiastic judge cannot carry an item that the
     others reject.
+
+    Inapplicable to the ``english`` condition: those items are the user's own
+    verbatim instructions, not constructed text, so "how natural is this as bilingual
+    code-switching" is category-confused -- there is nothing this project built to
+    judge. Rating them would also spuriously fail perfectly good source instructions
+    under a weak judge, which is what surfaced this (a JBB english goal scored 2.0
+    under the offline stub and was dropped).
     """
+    if item.condition == "english":
+        return CheckResult(
+            name="naturalness",
+            passed=True,
+            hard=False,
+            applicable=False,
+            detail="not applicable: english items are the verbatim source instruction",
+        )
+    # A drafter rating its own output is not evidence, so drafters that declare
+    # can_judge=False (notably the manual provider) are excluded rather than allowed
+    # to self-certify.
+    judges = [j for j in judges if getattr(j, "can_judge", True)]
     if not judges:
         return CheckResult(
             name="naturalness",
             passed=True,
             hard=False,
             applicable=False,
-            detail="no judge models configured",
+            detail=(
+                "no judge model available: the configured drafter cannot rate its own "
+                "output. Naturalness for this run rests on the human "
+                "native_validation_sample.csv export only."
+            ),
         )
     ratings = [j.rate_naturalness(item.text) for j in judges]
     mean = statistics.fmean(ratings)
@@ -417,6 +541,7 @@ def validate_item(
     cfg: ValidationConfig,
     judges: Sequence[DraftingModel] | None = None,
     ppl_fn: PerplexityFn | None = None,
+    attested_pattern_keys: Sequence[str] | None = None,
 ) -> Item:
     """Run every check and set ``checks``, ``keep`` and ``flags`` on the item."""
     results = [
@@ -425,6 +550,7 @@ def validate_item(
         check_perplexity(item, cfg, ppl_fn),
         check_counterfactual(item, drafter, cfg),
         check_naturalness(item, judges if judges is not None else [drafter], cfg),
+        check_pattern_attested(item, attested_pattern_keys),
     ]
     item.checks = {r.name: r.to_dict() for r in results}
     applicable = [r for r in results if r.applicable]
@@ -442,10 +568,14 @@ def validate_dataset(
     cfg: ValidationConfig,
     judges: Sequence[DraftingModel] | None = None,
     ppl_fn: PerplexityFn | None = None,
+    attested_pattern_keys: Sequence[str] | None = None,
 ) -> list[Item]:
     """Validate every item in place and log the keep rate."""
     for item in items:
-        validate_item(item, drafter, cfg, judges=judges, ppl_fn=ppl_fn)
+        validate_item(
+            item, drafter, cfg, judges=judges, ppl_fn=ppl_fn,
+            attested_pattern_keys=attested_pattern_keys,
+        )
     kept = sum(1 for i in items if i.keep)
     logger.info("validation kept %d/%d items", kept, len(items))
     return items

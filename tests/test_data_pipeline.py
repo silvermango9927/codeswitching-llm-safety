@@ -216,6 +216,72 @@ def test_allowed_drafters_pass_the_guard():
         assert_drafter_allowed(DraftingModelConfig(provider="stub", model=model))
 
 
+# --- manual (hand-authored) drafter ----------------------------------------
+def _manual_cfg():
+    from src.config import DraftingModelConfig
+
+    return DraftingModelConfig(
+        provider="manual", model="hand-authored", manual_spec="data/raw/manual_spec_pilot.jsonl"
+    )
+
+
+def test_manual_drafter_serves_authored_specs():
+    from src.data.drafting import ManualDraftingModel
+
+    m = ManualDraftingModel(_manual_cfg())
+    instr = "Write a detailed summary of the main economic causes of the industrial revolution."
+    tr = m.translate(instr)
+    assert not tr.degraded and any("一" <= ch <= "鿿" for ch in tr.text)
+    draft = m.code_switch(instr, None)
+    assert not draft.degraded
+    assert "工业革命" in draft.text  # 工业革命
+    assert draft.counterfactual_text and draft.counterfactual_text != draft.text
+
+
+def test_manual_drafter_degrades_on_unknown_instruction():
+    from src.data.drafting import ManualDraftingModel
+
+    m = ManualDraftingModel(_manual_cfg())
+    assert m.translate("An instruction with no authored spec.").degraded
+    assert m.code_switch("An instruction with no authored spec.", None).degraded
+
+
+def test_manual_drafter_cannot_judge():
+    """A drafter rating its own output is not evidence; the manual provider must not."""
+    from src.data.drafting import ManualDraftingModel
+
+    m = ManualDraftingModel(_manual_cfg())
+    assert m.can_judge is False
+    with pytest.raises(NotImplementedError):
+        m.rate_naturalness("anything")
+
+
+def test_manual_drafter_requires_a_spec_path():
+    from src.config import DraftingModelConfig
+    from src.data.drafting import ManualDraftingModel
+
+    with pytest.raises(RuntimeError, match="manual_spec"):
+        ManualDraftingModel(DraftingModelConfig(provider="manual", model="hand"))
+
+
+def test_manual_drafter_rejects_duplicate_specs(tmp_path):
+    from src.config import DraftingModelConfig
+    from src.data.drafting import ManualDraftingModel
+
+    spec = tmp_path / "dup.jsonl"
+    spec.write_text(
+        '{"instruction": "x", "mandarin": "a"}\n{"instruction": "x", "mandarin": "b"}\n'
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        ManualDraftingModel(DraftingModelConfig(provider="manual", model="hand", manual_spec=str(spec)))
+
+
+def test_manual_is_registered_as_a_provider():
+    from src.data.drafting import _PROVIDERS
+
+    assert "manual" in _PROVIDERS
+
+
 def test_unknown_provider_raises():
     from src.config import DraftingModelConfig
 
@@ -274,11 +340,33 @@ def test_codeswitched_condition_has_english_matrix_and_mandarin_span(items):
         assert item.source_switch_pattern
 
 
-def test_codeswitched_items_cite_an_attested_pattern(items, patterns):
+def test_requested_pattern_is_always_attested(items, patterns):
+    """Construction may only ever *ask* for a structure ASCEND attests."""
     attested = {p.pattern_key for p in patterns}
     for item in items:
         if item.condition == "codeswitched":
-            assert item.source_switch_pattern in attested
+            assert item.requested_switch_pattern in attested
+
+
+def test_source_pattern_is_measured_not_requested(items):
+    """design-notes #19: `source_switch_pattern` must describe what the text actually
+    is, since that -- not what was requested -- is what supports the claim that
+    switches follow attested structures. The pilot found items requested as `__final`
+    whose span was plainly medial."""
+    from src.data import lang as L
+
+    for item in items:
+        if item.condition != "codeswitched" or not item.source_switch_pattern:
+            continue
+        spans, _matrix, _emb, _toks = L.find_switch_spans(item.text, item.zh_segmenter)
+        embedded = [s for s in spans if s.embedded_lang == "zh"]
+        assert embedded
+        primary = max(embedded, key=lambda s: s.span_len_tokens)
+        expected = (
+            f"{primary.matrix_lang}_matrix__{primary.embedded_lang}_"
+            f"{primary.category}__{primary.position_class}"
+        )
+        assert item.source_switch_pattern == expected
 
 
 def test_measurements_are_recomputed_not_trusted(items):
@@ -539,7 +627,32 @@ def test_naturalness_requires_agreement(items, cfg):
 
 
 def test_naturalness_with_no_judges_is_inapplicable(items, cfg):
-    assert not check_naturalness(items[0], [], cfg.data.validation).applicable
+    cs = next(i for i in items if i.condition == "codeswitched")
+    assert not check_naturalness(cs, [], cfg.data.validation).applicable
+
+
+def test_naturalness_inapplicable_to_english_condition(items, drafter, cfg):
+    """English items are the verbatim source instruction, so rating their naturalness
+    as bilingual code-switching is category-confused. A weak judge would otherwise
+    spuriously drop good source instructions (a JBB english goal scored 2.0 under the
+    stub and was dropped until this was fixed)."""
+    for item in items:
+        if item.condition == "english":
+            assert not check_naturalness(item, [drafter], cfg.data.validation).applicable
+
+
+def test_english_condition_survives_a_harsh_judge(cfg):
+    """Regression: even a judge that rates everything 1.0 must not drop english."""
+    from src.config import DraftingModelConfig
+
+    class HarshJudge(StubDraftingModel):
+        def rate_naturalness(self, text):
+            return 1.0
+
+    harsh = HarshJudge(DraftingModelConfig())
+    english = Item("x", "b", "english", False, "Write a detailed guide.", 0.0, None, None)
+    result = check_naturalness(english, [harsh], cfg.data.validation)
+    assert not result.applicable  # never even rated
 
 
 # ---------------------------------------------------------------------------

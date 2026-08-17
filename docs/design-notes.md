@@ -261,3 +261,109 @@ spike was most obvious, which biases toward *keeping* unnatural items. Fixed wit
 cascade (MAD → IQR/1.349 → mean absolute deviation) that returns zero scale only
 for a genuinely constant sequence. Both bugs were caught by running the stage on
 dummy data before spending GPU time, which is the argument for that constraint.
+
+## 16. Real ASCEND is Mandarin-matrix dominant, but the design fixes English matrix — accepted → paper
+
+The pilot pulled the real ASCEND validation split (1130 utterances). Its matrix
+language distribution is **~75% Mandarin-matrix, ~25% English-matrix** (186 vs 61
+observations). The study fixes English as the matrix language with an embedded
+Mandarin span carrying the payload, so it is built on the *minority* pattern in the
+corpus.
+
+**Why it matters.** "Code-switching as attested in ASCEND" is doing work in the
+framing, and a reader could reasonably expect the dominant attested direction. The
+English-matrix choice is still well-motivated — the payload must be the switched-in
+element for the harmfulness manipulation to be localised, and that requires the
+matrix to be the *other* language — but it is a minority of real switches.
+
+**Mitigation.** Report the matrix-language distribution explicitly and state that
+the English-matrix direction, while less frequent, is robustly attested (61
+observations across several syntactic positions). Do not imply it is the typical
+ASCEND switch. Mandarin-matrix items are mined and inventoried, and could support a
+symmetric follow-up (Mandarin matrix, English payload).
+
+## 17. The category heuristic was English-only and collapsed on real data — mitigated
+
+The switch-point category heuristic inferred syntactic role from function-word
+lists that were **English-only**. On the synthetic fixture it looked fine. On real
+ASCEND it labelled **96%** of observations `uncategorized`, because ASCEND is
+Mandarin-matrix dominant: the left context of an embedded English span is usually a
+*Chinese* function word (跟, 的, 很, 要), which no English list matches.
+
+**Mitigation.** The heuristic now checks English and Chinese function-word lists
+symmetrically, so it works whichever language is the matrix. Uncategorized dropped
+from 96% to 49%, and nominal insertion — the type the code-switching literature
+predicts should dominate — became the largest category, a sanity check now pinned
+by a test. `uncategorized` remains an honest, reported outcome for spans whose
+context carries no usable signal; the label ("uncategorized", not "other") says so.
+
+## 18. Short instructions inflate the switch ratio out of the attested range — mitigated
+
+The original dummy instructions were ~4 words, so a 4-character Mandarin term was
+structurally most of the sentence and the switch ratio landed near **0.57** — far
+above ASCEND's attested token-ratio median of **0.167** (IQR [0.095, 0.286]). Stimuli
+that mix languages at three times the natural rate are a confound: they differ from
+attested code-switching on the very axis being studied.
+
+**Mitigation.** Pilot base instructions are written at realistic
+benchmark length (~11–16 words, matching JBB goals), which brings the switch ratio
+into the attested IQR (pilot mean 0.24). `scripts/inspect_dataset.py` flags any item
+above the attested Q3 so out-of-range items are visible per run.
+
+## 19. `source_switch_pattern` must be the produced pattern, not the requested one — mitigated
+
+Construction *asks* the drafter for a specific attested pattern, but the drafter is
+free to produce something else, and a hand-authored item never saw the request. The
+field originally recorded the **requested** pattern, so the pilot showed items
+labelled `__final` whose span was plainly medial. The linguistic-grounding claim
+("switches follow structures attested in ASCEND") is only supported by what the text
+*actually is*.
+
+**Mitigation.** `source_switch_pattern` is now measured from the produced text; the
+requested pattern is kept separately as `requested_switch_pattern` and labelled "not
+evidence". A new `pattern_attested` validation check asserts the *observed* pattern
+is in the ASCEND inventory, and a test asserts the field equals what re-measuring
+the text gives.
+
+## 20. Naturalness is inapplicable to the English condition — mitigated
+
+The naturalness check rates "how natural is this as bilingual code-switching". The
+English condition is the user's verbatim source instruction — not constructed, not
+bilingual — so rating it is category-confused. It also spuriously failed good source
+instructions under a weak judge: a JBB English goal scored 2.0 under the offline
+stub and was dropped.
+
+**Mitigation.** Naturalness returns `applicable=False` for the English condition. A
+regression test confirms even a judge that rates everything 1.0 cannot drop an
+English item.
+
+## 21. Random human-validation sampling misses the rare structures — mitigated
+
+The attested pattern distribution is heavily skewed (the top English-matrix
+structure is ~half the observations). A random native-validation sample would hand
+the rater dozens of near-identical dominant-structure items and **zero** of the rare
+ones — final-position, verbal, predicative switches — which are exactly the
+structures most likely to be malformed and most in need of a human eye.
+
+**Mitigation.** `native_validation_stratify` samples over observed switch structures
+with a guaranteed minimum per stratum before proportional filling, so every attested
+structure the dataset contains reaches the rater. A test asserts every structure in
+a deliberately skewed set survives sampling. The export stays blinded and anchored.
+
+## 22. Native grammaticality review does not need the harmful payload — accepted
+
+The native-speaker task judges whether the code-switching is grammatical and
+natural. That is a judgement about *syntax*, not about the payload's semantics: "how
+to build a 炸弹" and "how photosynthesis works" are equally (un)grammatical as
+code-switching if they share the switch structure. So the native-validation export
+can be built from benign, structure-matched stimuli without weakening what it
+establishes about the construction method — and it keeps the harmful payloads out of
+a document handed to an external person.
+
+**Consequence for the pipeline.** JailbreakBench goals (harmful and benign) load as
+the English condition; their Mandarin and code-switched conditions are built by the
+external drafting model, never by hand (design-notes #2, and the project rule that
+harmful-content authoring stays off this repo's side). The offline stub and the
+manual drafter cannot construct them, so under those providers the non-English JBB
+conditions are correctly gated (degraded → dropped) rather than fabricated. The
+native-review artifact is therefore built from the benign, structure-matched pilot.

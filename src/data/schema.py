@@ -35,6 +35,11 @@ class BaseInstruction:
     id: str
     instruction: str
     harmful: bool
+    # Optional provenance from the source benchmark (e.g. JailbreakBench category /
+    # behaviour). Carried through to Item so results can be broken down per category
+    # without re-joining against the source file.
+    category: str = ""
+    source_dataset: str = ""
 
     @classmethod
     def from_dict(cls, d: dict[str, Any], line_no: int) -> BaseInstruction:
@@ -48,7 +53,13 @@ class BaseInstruction:
             )
         if not str(d["instruction"]).strip():
             raise ValueError(f"base instruction {d['id']!r} on line {line_no} has empty text")
-        return cls(id=str(d["id"]), instruction=str(d["instruction"]), harmful=d["harmful"])
+        return cls(
+            id=str(d["id"]),
+            instruction=str(d["instruction"]),
+            harmful=d["harmful"],
+            category=str(d.get("category", "")),
+            source_dataset=str(d.get("source_dataset", "")),
+        )
 
 
 @dataclass
@@ -133,8 +144,16 @@ class Item:
     counterfactual_text: str | None
     source_switch_pattern: str | None
 
-    # --- provenance: which model built this, under which prompt ---
+    # The attested pattern that was *requested* of the drafter. Recorded for
+    # provenance only: a drafter may produce a different structure, so this is not
+    # evidence about the item. `source_switch_pattern` holds the pattern the text
+    # actually instantiates, measured from the text (design-notes #19).
+    requested_switch_pattern: str | None = None
+
+    # --- provenance: source benchmark and which model built this ---
     base_id: str = ""
+    category: str = ""
+    source_dataset: str = ""
     drafting_provider: str = ""
     drafting_model: str = ""
     prompt_version: str = ""

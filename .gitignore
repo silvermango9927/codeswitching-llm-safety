@@ -52,9 +52,13 @@ data/**
 !data/**/
 !data/**/README.md
 !data/**/.gitkeep
-# Benign dummy inputs are tracked so the pipeline runs end-to-end on a fresh
-# clone. Real instruction sets must NOT match these patterns.
+# Benign dummy / pilot inputs are tracked so the pipeline runs end-to-end on a
+# fresh clone. Real instruction sets must NOT match these patterns.
+# Note that fetched ASCEND samples (data/raw/ascend_*.jsonl) deliberately do NOT
+# match: the corpus is CC-BY-SA and is refetched rather than vendored.
 !data/raw/*_dummy.jsonl
+!data/raw/*_pilot.jsonl
+!data/raw/*_negctl.jsonl
 
 # Run artifacts: directions, activations, completions, figures, tables.
 artifacts/**

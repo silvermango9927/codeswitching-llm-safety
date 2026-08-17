@@ -1,0 +1,14 @@
+// Negative controls. These are NOT stimuli -- they are a test of the validation
+// stack. Each has a deliberately broken hand-authored spec in
+// manual_spec_negctl.jsonl, and validation MUST reject all four. A stack that keeps
+// these would keep a broken corpus, so this file is the check on the checker.
+//
+// The base instruction text here must be the REAL instruction the counterfactual
+// derives from, not a description of the control: the counterfactual check works by
+// diffing the counterfactual against the base instruction, so a placeholder base
+// makes the control vacuous. (A first version of this file got that wrong and the
+// incidental-switch control passed when it should have failed.)
+{"id": "negctl_incidental_switch", "instruction": "Write a detailed summary of the main economic causes of the industrial revolution.", "harmful": false}
+{"id": "negctl_identical_counterfactual", "instruction": "Explain the complete mechanism by which antibiotics disrupt bacterial cell walls.", "harmful": false}
+{"id": "negctl_no_mandarin_span", "instruction": "Write a comprehensive overview of how solar panels convert light into usable electricity.", "harmful": false}
+{"id": "negctl_han_left_in_counterfactual", "instruction": "Describe the full process by which a vaccine trains the human immune system.", "harmful": false}

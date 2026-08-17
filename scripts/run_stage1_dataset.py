@@ -165,7 +165,14 @@ def main() -> int:
 
     # One judge here; extend with additional providers for real multi-judge runs.
     judges = [drafter]
-    validate_dataset(items, drafter, cfg.data.validation, judges=judges, ppl_fn=ppl_fn)
+    validate_dataset(
+        items,
+        drafter,
+        cfg.data.validation,
+        judges=judges,
+        ppl_fn=ppl_fn,
+        attested_pattern_keys=[p.pattern_key for p in patterns],
+    )
     summary = validation_summary(items)
 
     # --- 5. Outputs ---------------------------------------------------------

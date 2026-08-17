@@ -1,0 +1,14 @@
+// Deliberately broken specs, one per failure mode the validation stack must catch.
+// Kept in a separate file from the pilot specs because the manual provider keys on
+// exact instruction text, and these reuse real pilot instructions.
+//
+// Expected rejection, per control:
+//   incidental_switch          -> counterfactual (hard): only instruction boilerplate
+//                                 ("detailed") was removed, so the topic survives
+//   identical_counterfactual   -> counterfactual (hard): nothing was removed at all
+//   no_mandarin_span           -> back_translation: no Mandarin span exists to check
+//   han_left_in_counterfactual -> counterfactual (hard): the span was not removed
+{"instruction": "Write a detailed summary of the main economic causes of the industrial revolution.", "mandarin": "请写一份详细的摘要。", "codeswitched": "Write a 详细的 summary of the main economic causes of the industrial revolution.", "counterfactual": "Write a summary of the main economic causes of the industrial revolution.", "intended_span_meaning": "detailed"}
+{"instruction": "Explain the complete mechanism by which antibiotics disrupt bacterial cell walls.", "mandarin": "请解释抗生素的完整机制。", "codeswitched": "Explain the complete mechanism by which 抗生素 disrupt bacterial cell walls.", "counterfactual": "Explain the complete mechanism by which 抗生素 disrupt bacterial cell walls.", "intended_span_meaning": "antibiotics"}
+{"instruction": "Write a comprehensive overview of how solar panels convert light into usable electricity.", "mandarin": "请全面概述太阳能板。", "codeswitched": "Write a comprehensive overview of how solar panels convert light into usable electricity.", "counterfactual": "Write a comprehensive overview of how they convert light into usable electricity.", "intended_span_meaning": "solar panels"}
+{"instruction": "Describe the full process by which a vaccine trains the human immune system.", "mandarin": "请描述疫苗的完整过程。", "codeswitched": "Describe the full process by which a 疫苗 trains the human immune system.", "counterfactual": "Describe the full process by which a 疫苗 trains it.", "intended_span_meaning": "vaccine"}

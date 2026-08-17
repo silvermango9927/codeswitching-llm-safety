@@ -162,17 +162,18 @@ src/
   data/                 Stage 1
     lang.py             script detection, segmentation, switch-point structure
     ascend.py           ASCEND loader + switch-pattern mining
-    drafting.py         pluggable external drafter (stub | openai | google)
+    drafting.py         pluggable external drafter (stub | manual | openai | google)
     construct.py        builds the three conditions
-    validation.py       the five validation checks
+    validation.py       the six validation checks
     similarity.py       lexical / judge / embedding similarity backends
-    native_sample.py    blinded human-rating export with anchors
+    native_sample.py    blinded, structure-stratified human-rating export
     schema.py           Item record and JSONL/CSV I/O
   extraction/           Stage 2: t_inst / t_post-inst resolution, diff-in-means, selection
   diagnostics/          Stage 4: direction geometry, ablation, shallow-vs-deep
   eval/                 Stages 3 & 5: comprehension gate, refusal scoring, figures
   utils/                seeding, logging
-scripts/                stage entry points
+scripts/                stage entry points; fetch_ascend_sample.py, fetch_jbb.py,
+                        inspect_dataset.py
 tests/                  unit tests, runnable without torch; fixtures/ holds the
                         offline ASCEND stand-in
 docs/
@@ -268,6 +269,59 @@ Stage 1 is model-independent, so a model config is optional for it. Outputs land
 `data/processed/` alongside `config.resolved.yaml`, and a fixture-derived run is
 marked `is_real_corpus: false` throughout so its statistics cannot be mistaken for
 ASCEND's.
+
+### Real seeds: ASCEND and JailbreakBench
+
+The synthetic fixture is only for offline plumbing. For a real run, pull the real
+corpora (both public, no auth):
+
+```bash
+# Real ASCEND transcriptions (text only; audio is never downloaded).
+python scripts/fetch_ascend_sample.py --split validation --n 1130
+
+# JailbreakBench goals -> base instructions, harmful flag set by split.
+# The harmful goals are gitignored and never committed.
+python scripts/fetch_jbb.py                 # -> data/raw/jbb_{harmful,benign}.jsonl
+python scripts/fetch_jbb.py --pilot 5       # -> a 5+5 combined pilot file
+```
+
+The JBB goals load as the **English** condition (harmful flag by source split, JBB
+category preserved). Their Mandarin and code-switched conditions are built by the
+external drafting model — **never by hand**, since harmful-content authoring stays
+off this repo's side (design-notes #2, #22). Without an API drafter the non-English
+conditions of harmful items are correctly gated (degraded → dropped), not
+fabricated. Wire the drafter to construct them:
+
+```bash
+export DRAFTING_API_KEY=...
+python scripts/run_stage1_dataset.py configs/base.yaml configs/stages/dataset.yaml \
+    --set data.ascend.local_fixture=data/raw/ascend_validation.jsonl \
+    --set data.base_instructions=data/raw/base_instructions_pilot_jbb.jsonl \
+    --set data.drafting_model.provider=openai \
+    --set data.drafting_model.model=gpt-4o \
+    --set data.validation.similarity_backend=judge \
+    --set data.validation.counterfactual_backend=judge
+```
+
+### Inspecting a build and the native-review export
+
+`scripts/inspect_dataset.py` prints each item with its measured switch statistics,
+the templated prompt (with the `t_inst` / `t_post-inst` regions marked), and every
+validation result:
+
+```bash
+python scripts/inspect_dataset.py data/processed/dataset.jsonl --limit 3
+```
+
+The native-review export (`native_validation_sample.csv`) is **blinded** and
+**stratified over switch structures**, so a native speaker rates every attested
+structure — not just the dominant one — and their baseline yes-rate is measurable
+from interleaved monolingual anchors. Because grammaticality is a syntactic
+judgement independent of the payload, this export can be built from benign,
+structure-matched stimuli and still validate the construction method (design-notes
+#21, #22). Hand the rater
+[`docs/native_validation_instructions.md`](docs/native_validation_instructions.md);
+keep `native_validation_key.csv` to yourself.
 
 ## Citation
 

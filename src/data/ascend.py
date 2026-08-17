@@ -15,6 +15,7 @@ constrained to instantiate those structures.
 
 from __future__ import annotations
 
+import json
 import statistics
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,12 +49,42 @@ class AscendLoadResult:
     """
 
     utterances: list[dict[str, Any]]
-    source: str  # "huggingface" | "fixture"
+    # "huggingface"  full corpus via the datasets library
+    # "hf_sample"    real ASCEND rows fetched by scripts/fetch_ascend_sample.py
+    # "fixture"      the synthetic hand-written stand-in
+    source: str
     detail: str
 
     @property
     def is_real_corpus(self) -> bool:
-        return self.source == "huggingface"
+        """True when the utterances are genuine ASCEND, however they were loaded.
+
+        A fetched sample is real corpus data and its statistics are reportable (with
+        the sample size stated); only the synthetic fixture is not. Conflating the two
+        would either suppress real results or, worse, let synthetic numbers through.
+        """
+        return self.source in ("huggingface", "hf_sample")
+
+
+def _read_header(path: Path) -> dict[str, Any] | None:
+    """Parse the leading ``// {...}`` provenance header, if the file has one."""
+    try:
+        with path.open(encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                if not line.startswith("//"):
+                    return None
+                candidate = line[2:].strip()
+                if candidate.startswith("{"):
+                    try:
+                        return json.loads(candidate)
+                    except json.JSONDecodeError:
+                        continue
+    except OSError:
+        return None
+    return None
 
 
 def _pick_text_column(row: dict[str, Any]) -> str | None:
@@ -119,10 +150,27 @@ def load_ascend_utterances(
     if not fixture.is_absolute():
         fixture = root / fixture
     rows = read_jsonl(fixture)
+
+    # A file written by scripts/fetch_ascend_sample.py carries a `// {...}` header
+    # naming its corpus and offset range. Those rows are real ASCEND, so they must
+    # not be labelled synthetic -- otherwise a genuine pilot result would be stamped
+    # "do not report".
+    header = _read_header(fixture)
+    if header and header.get("_source"):
+        detail = (
+            f"{header['_source']} rows {header.get('_offset_range')} "
+            f"(n={header.get('_n', len(rows))}, fetched sample, not the full corpus)"
+        )
+        for i, row in enumerate(rows):
+            row.setdefault("id", f"sample_{i}")
+            row["_split"] = str(header["_source"]).rsplit(":", 1)[-1]
+        logger.info("loaded %d real ASCEND utterances from %s", len(rows), detail)
+        return AscendLoadResult(rows, "hf_sample", detail)
+
     for i, row in enumerate(rows):
         row.setdefault("id", f"fixture_{i}")
         row["_split"] = "fixture"
-    logger.info("loaded %d synthetic utterances from fixture %s", len(rows), fixture)
+    logger.info("loaded %d SYNTHETIC utterances from fixture %s", len(rows), fixture)
     return AscendLoadResult(rows, "fixture", str(fixture))
 
 

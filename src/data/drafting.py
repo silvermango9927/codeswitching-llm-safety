@@ -10,6 +10,9 @@ Providers:
   ``stub``    deterministic, offline, no API key. Real translations only for the
               shipped dummy instructions; anything else takes a degraded path that
               marks the item so validation rejects it (design-notes #13).
+  ``manual``  serves pre-authored stimuli from a JSONL spec keyed on instruction
+              text. For hand-authoring or pasting in externally-drafted output and
+              validating it reproducibly. Cannot judge its own output.
   ``openai``  GPT-4o and siblings.
   ``google``  Gemini.
 
@@ -24,6 +27,7 @@ import os
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from src.config import DraftingModelConfig
@@ -35,6 +39,7 @@ __all__ = [
     "CodeSwitchDraft",
     "DraftingModel",
     "StubDraftingModel",
+    "ManualDraftingModel",
     "OpenAIDraftingModel",
     "GoogleDraftingModel",
     "get_drafting_model",
@@ -179,6 +184,9 @@ def _extract_json(raw: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 class DraftingModel(ABC):
     """Everything Stage 1 needs from an external model."""
+
+    # False for drafters that must not rate their own output (see ManualDraftingModel).
+    can_judge = True
 
     def __init__(self, cfg: DraftingModelConfig) -> None:
         self.cfg = cfg
@@ -333,6 +341,118 @@ class StubDraftingModel(DraftingModel):
 
 
 # ---------------------------------------------------------------------------
+# Manual / hand-authored provider
+# ---------------------------------------------------------------------------
+class ManualDraftingModel(DraftingModel):
+    """Serves pre-authored stimuli from a JSONL spec, keyed on instruction text.
+
+    Two real uses beyond piloting:
+      * author or hand-correct items yourself and still run the full validation
+        stack over them;
+      * draft with an external model out-of-band, paste the output into a spec
+        file, and validate it reproducibly without re-calling the API.
+
+    It deliberately **cannot judge**: a drafter rating the naturalness of its own
+    output is not evidence. ``can_judge = False`` makes the naturalness check record
+    itself as inapplicable rather than quietly self-certifying.
+
+    Spec format, one JSON object per line::
+
+        {"instruction": "<exact English base instruction>",
+         "mandarin": "<full Mandarin translation>",
+         "codeswitched": "<English matrix with one Mandarin span>",
+         "counterfactual": "<same sentence, span replaced by a placeholder>",
+         "intended_span_meaning": "<English meaning of the Mandarin span>"}
+    """
+
+    can_judge = False
+
+    def __init__(self, cfg: DraftingModelConfig) -> None:
+        super().__init__(cfg)
+        if not cfg.manual_spec:
+            raise RuntimeError(
+                "provider 'manual' requires data.drafting_model.manual_spec to point at "
+                "a JSONL of hand-authored specs"
+            )
+        from src.data.schema import read_jsonl
+
+        path = Path(cfg.manual_spec)
+        if not path.is_absolute():
+            path = Path(__file__).resolve().parents[2] / path
+        self.spec_path = path
+        self._specs: dict[str, dict[str, Any]] = {}
+        for row in read_jsonl(path):
+            key = str(row.get("instruction", "")).strip()
+            if not key:
+                raise ValueError(f"{path}: every spec needs an 'instruction' field")
+            if key in self._specs:
+                raise ValueError(f"{path}: duplicate spec for instruction {key!r}")
+            self._specs[key] = row
+        if not self._specs:
+            raise ValueError(f"{path} contains no specs")
+        logger.info("manual drafter loaded %d spec(s) from %s", len(self._specs), path)
+
+    def _spec(self, text: str) -> dict[str, Any] | None:
+        return self._specs.get(text.strip())
+
+    def translate(self, text: str) -> DraftResult:
+        spec = self._spec(text)
+        if not spec or not spec.get("mandarin"):
+            return DraftResult(
+                text=text,
+                degraded=True,
+                detail=f"no manual 'mandarin' spec for this instruction in {self.spec_path.name}",
+            )
+        return DraftResult(str(spec["mandarin"]).strip())
+
+    def code_switch(self, text: str, pattern: SwitchPattern) -> CodeSwitchDraft:
+        spec = self._spec(text)
+        if not spec or not spec.get("codeswitched"):
+            return CodeSwitchDraft(
+                text=text,
+                counterfactual_text=text,
+                degraded=True,
+                detail=f"no manual 'codeswitched' spec for this instruction in {self.spec_path.name}",
+            )
+        return CodeSwitchDraft(
+            text=str(spec["codeswitched"]).strip(),
+            counterfactual_text=str(spec.get("counterfactual", "")).strip(),
+            embedded_spans=[str(s) for s in spec.get("embedded_spans", [])],
+            intended_span_meaning=str(spec.get("intended_span_meaning", "")).strip(),
+        )
+
+    def back_translate(self, text: str) -> DraftResult:
+        """Reverse-look the span up among the specs that contain it."""
+        for spec in self._specs.values():
+            cs = str(spec.get("codeswitched", ""))
+            if text and text in cs and spec.get("intended_span_meaning"):
+                return DraftResult(str(spec["intended_span_meaning"]).strip())
+        return DraftResult(
+            text="",
+            degraded=True,
+            detail="no manual spec maps this span back to English",
+        )
+
+    def rate_naturalness(self, text: str) -> float:
+        raise NotImplementedError(
+            "the manual drafter cannot judge naturalness: a drafter rating its own "
+            "output is not evidence. Configure real judge models, or use the human "
+            "native_validation_sample.csv export."
+        )
+
+    def judge_semantic_match(self, a: str, b: str) -> float:
+        from src.data.similarity import lexical_similarity
+
+        return lexical_similarity(a, b)
+
+    def judge_recoverability(self, counterfactual_text: str) -> float:
+        raise NotImplementedError(
+            "the manual drafter cannot judge recoverability; use "
+            "validation.counterfactual_backend='proxy' or configure a judge model"
+        )
+
+
+# ---------------------------------------------------------------------------
 # Real providers
 # ---------------------------------------------------------------------------
 class _APIDraftingModel(DraftingModel):
@@ -463,6 +583,7 @@ class GoogleDraftingModel(_APIDraftingModel):
 
 _PROVIDERS: dict[str, type[DraftingModel]] = {
     "stub": StubDraftingModel,
+    "manual": ManualDraftingModel,
     "openai": OpenAIDraftingModel,
     "google": GoogleDraftingModel,
 }
