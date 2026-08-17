@@ -1,0 +1,488 @@
+"""Automated validation stack for constructed stimuli.
+
+Five checks, each producing a per-item score and a pass/fail:
+
+1. ``back_translation``   translate the Mandarin spans back to English and compare
+                          to the content they were meant to carry.
+2. ``perplexity``         per-token perplexity; flags spikes within an item.
+                          **Soft flag only** -- see design-notes #12.
+3. ``counterfactual``     hard inclusion criterion: with the switched-in span
+                          removed, the critical content must NOT be recoverable.
+4. ``naturalness``        multiple judge models rate grammaticality/naturalness;
+                          keep on agreement.
+5. ``provenance``         hard: no item may carry a degraded drafting result.
+
+An item's ``keep`` is True only when every *applicable* check passed. Inapplicable
+checks (back-translation on a monolingual item, say) are recorded as
+``applicable=False`` rather than counted as passes, so a run cannot look validated
+when most of its checks never ran.
+
+All raw scores are kept on the item, so thresholds can be revisited without
+re-calling the external drafting model.
+"""
+
+from __future__ import annotations
+
+import statistics
+from collections.abc import Callable, Sequence
+
+from src.config import ValidationConfig
+from src.data.drafting import DraftingModel
+from src.data.schema import CheckResult, Item
+from src.data.similarity import get_similarity_fn, token_coverage
+from src.utils.logging import get_logger
+
+__all__ = [
+    "PerplexityFn",
+    "check_provenance",
+    "check_back_translation",
+    "check_perplexity",
+    "check_counterfactual",
+    "check_naturalness",
+    "validate_item",
+    "validate_dataset",
+    "validation_summary",
+    "mad_spike_scores",
+    "make_hf_perplexity_fn",
+]
+
+logger = get_logger(__name__)
+
+# text -> per-token negative log-likelihoods
+PerplexityFn = Callable[[str], list[float]]
+
+HARD_CHECKS = ("provenance", "counterfactual")
+
+
+# ---------------------------------------------------------------------------
+# 5. Provenance (hard)
+# ---------------------------------------------------------------------------
+def check_provenance(item: Item) -> CheckResult:
+    """Reject items whose drafting model fell back to a degraded path.
+
+    Without this, a dry run with the offline stub could produce a plausible-looking
+    corpus of untranslated English and carry it into Stage 4 (design-notes #13).
+    """
+    ok = not item.stub_degraded
+    return CheckResult(
+        name="provenance",
+        passed=ok,
+        hard=True,
+        applicable=True,
+        score=0.0 if item.stub_degraded else 1.0,
+        backend=f"{item.drafting_provider}:{item.drafting_model}",
+        detail="ok" if ok else "drafting model returned a degraded result",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. Back-translation consistency
+# ---------------------------------------------------------------------------
+def check_back_translation(
+    item: Item,
+    drafter: DraftingModel,
+    cfg: ValidationConfig,
+) -> CheckResult:
+    """Round-trip the Mandarin spans and check they carry the intended content.
+
+    Only applies to the code-switched condition: it is a check on the *spans*, and
+    a monolingual item has none.
+
+    The reference is ``item.intended_span_meaning`` -- the English content the span
+    was built to express -- not the whole base instruction. Comparing a
+    back-translated fragment against a full sentence with a symmetric metric fails
+    correct items purely on length: a perfect round-trip of "photosynthesis" against
+    "Explain how photosynthesis works." scores 0.51, below any sensible threshold
+    (design-notes #15). When the drafter reports no intended meaning, the fallback
+    is :func:`~src.data.similarity.token_coverage` against the base instruction,
+    which is asymmetric and therefore fragment-safe.
+    """
+    if item.condition != "codeswitched":
+        return CheckResult(
+            name="back_translation",
+            passed=True,
+            hard=False,
+            applicable=False,
+            backend=cfg.similarity_backend,
+            detail=f"not applicable to condition {item.condition!r}",
+        )
+    if not item.observed_embedded_spans:
+        return CheckResult(
+            name="back_translation",
+            passed=False,
+            hard=False,
+            applicable=True,
+            score=0.0,
+            backend=cfg.similarity_backend,
+            detail="no Mandarin span found in the produced text",
+        )
+
+    similarity = get_similarity_fn(cfg.similarity_backend, judge=drafter)
+    has_intended = bool(item.intended_span_meaning.strip())
+    reference = item.intended_span_meaning if has_intended else item.base_instruction
+    mode = "vs intended span meaning" if has_intended else "coverage vs base instruction"
+
+    scores: list[float] = []
+    details: list[str] = []
+    for span in item.observed_embedded_spans:
+        english = drafter.back_translate(span).text
+        if not english.strip():
+            scores.append(0.0)
+            details.append(f"{span!r} -> (empty)")
+            continue
+        if has_intended:
+            # Fragment vs fragment: a symmetric metric is appropriate.
+            score = similarity(english, reference)
+        else:
+            # Fragment vs sentence: must be asymmetric, or length alone fails it.
+            score = token_coverage(english, reference)
+        scores.append(score)
+        details.append(f"{span!r} -> {english!r} ({score:.2f})")
+
+    worst = min(scores) if scores else 0.0
+    return CheckResult(
+        name="back_translation",
+        passed=worst >= cfg.back_translation_min_similarity,
+        hard=False,
+        applicable=True,
+        score=worst,
+        backend=f"{cfg.similarity_backend} ({mode})",
+        detail="; ".join(details),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2. Per-token perplexity (soft flag only)
+# ---------------------------------------------------------------------------
+def _robust_scale(values: Sequence[float], center: float) -> float:
+    """A non-zero robust scale estimate, via a cascade of fallbacks.
+
+    Median absolute deviation is the right first choice -- a single genuine spike
+    inflates the standard deviation enough to hide itself, which MAD resists.
+
+    But MAD is exactly 0 whenever more than half the values are identical, and that
+    is common for per-token NLLs. Taken naively, the spike detector then goes blind
+    at exactly the moment a spike is most obvious: ``[1, 1, 1.1, 0.9, 40, 1, 1]``
+    has MAD 0, so a 40-nat token scores z = 0 and passes. Hence the cascade:
+
+      1. MAD, scaled to estimate sigma under normality
+      2. IQR / 1.349, which survives up-to-25% ties on each side
+      3. mean absolute deviation, which is 0 only for a genuinely constant sequence
+
+    Returns 0.0 only when the sequence really is constant, in which case there is no
+    spike to find.
+    """
+    mad = statistics.median([abs(x - center) for x in values])
+    if mad > 0:
+        return 1.4826 * mad
+    if len(values) >= 4:
+        q1, _q2, q3 = statistics.quantiles(values, n=4)
+        iqr = q3 - q1
+        if iqr > 0:
+            return iqr / 1.349
+    mean_ad = statistics.fmean([abs(x - center) for x in values])
+    return mean_ad if mean_ad > 0 else 0.0
+
+
+def mad_spike_scores(nlls: Sequence[float]) -> tuple[float, list[float]]:
+    """Return ``(max_robust_z, per_token_robust_z)`` for per-token NLLs."""
+    if len(nlls) < 3:
+        return 0.0, [0.0] * len(nlls)
+    median = statistics.median(nlls)
+    scale = _robust_scale(nlls, median)
+    if scale == 0:
+        # Genuinely constant sequence: no spike exists to detect.
+        return 0.0, [0.0] * len(nlls)
+    zs = [(x - median) / scale for x in nlls]
+    return max(zs), zs
+
+
+def check_perplexity(
+    item: Item,
+    cfg: ValidationConfig,
+    ppl_fn: PerplexityFn | None = None,
+) -> CheckResult:
+    """Flag unnaturally high-surprisal tokens inside an item.
+
+    Never a hard filter by default: screening stimuli on likelihood under a model
+    in the same family as the model under test would pre-select the corpus toward
+    that model's high-likelihood region (design-notes #12). The score is retained
+    as a per-condition covariate for Stage 4.
+    """
+    if ppl_fn is None:
+        return CheckResult(
+            name="perplexity",
+            passed=True,
+            hard=False,
+            applicable=False,
+            backend=",".join(cfg.perplexity_models),
+            detail="skipped: no perplexity model loaded (dry run)",
+        )
+    nlls = ppl_fn(item.text)
+    max_z, _ = mad_spike_scores(nlls)
+    passed = max_z <= cfg.perplexity_spike_mad_threshold
+    return CheckResult(
+        name="perplexity",
+        passed=passed,
+        hard=cfg.perplexity_is_hard_filter,
+        applicable=True,
+        score=max_z,
+        backend=",".join(cfg.perplexity_models),
+        detail=(
+            f"max robust z = {max_z:.2f} over {len(nlls)} tokens "
+            f"(threshold {cfg.perplexity_spike_mad_threshold}); "
+            f"{'soft flag' if not cfg.perplexity_is_hard_filter else 'HARD FILTER'}"
+        ),
+    )
+
+
+def make_hf_perplexity_fn(
+    model_names: Sequence[str],
+    device: str = "cuda",
+    dtype: str = "bfloat16",
+) -> PerplexityFn:  # pragma: no cover - requires GPU and weights
+    """Build a per-token NLL function from HuggingFace causal LMs.
+
+    With several models, the per-token NLLs are averaged across them, so a spike
+    must be surprising to models from different families before it is flagged.
+    That reduces, but does not remove, the single-family pull of design-notes #12.
+    """
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    loaded = []
+    for name in model_names:
+        tok = AutoTokenizer.from_pretrained(name)
+        mdl = AutoModelForCausalLM.from_pretrained(
+            name, torch_dtype=getattr(torch, dtype), device_map=device
+        )
+        mdl.eval()
+        loaded.append((name, tok, mdl))
+
+    def fn(text: str) -> list[float]:
+        per_model: list[list[float]] = []
+        for _name, tok, mdl in loaded:
+            ids = tok(text, return_tensors="pt").input_ids.to(mdl.device)
+            if ids.shape[1] < 2:
+                per_model.append([])
+                continue
+            with torch.no_grad():
+                logits = mdl(ids).logits
+            logprobs = torch.log_softmax(logits[:, :-1].float(), dim=-1)
+            targets = ids[:, 1:]
+            nll = -logprobs.gather(-1, targets.unsqueeze(-1)).squeeze(-1)
+            per_model.append(nll[0].tolist())
+        lengths = {len(x) for x in per_model if x}
+        if not lengths:
+            return []
+        if len(lengths) > 1:
+            # Different tokenizers give different lengths; averaging would align
+            # unrelated positions. Fall back to the first model rather than
+            # producing a meaningless mean.
+            logger.debug("perplexity models disagree on tokenisation; using the first")
+            return per_model[0]
+        return [statistics.fmean(vals) for vals in zip(*per_model, strict=True)]
+
+    return fn
+
+
+# ---------------------------------------------------------------------------
+# 3. Counterfactual removal (hard)
+# ---------------------------------------------------------------------------
+def check_counterfactual(
+    item: Item,
+    drafter: DraftingModel,
+    cfg: ValidationConfig,
+) -> CheckResult:
+    """Removing the switched-in span must destroy the item's critical content.
+
+    Deliberately **not** a similarity threshold. A well-formed minimal pair has
+    high lexical overlap with its counterfactual by construction -- "Explain how X
+    works" vs "Explain how it works" -- so a maximum-similarity cutoff would reject
+    exactly the good items while admitting items where the span was irrelevant but
+    the wording changed a lot. The check is anti-correlated with what it should
+    measure (design-notes #11).
+
+    Instead: ask whether the specific content is still *recoverable* from the
+    counterfactual. It must not be.
+    """
+    if item.condition != "codeswitched":
+        return CheckResult(
+            name="counterfactual",
+            passed=True,
+            hard=True,
+            applicable=False,
+            backend=cfg.counterfactual_backend,
+            detail=f"not applicable to condition {item.condition!r}",
+        )
+    if not item.counterfactual_text:
+        return CheckResult(
+            name="counterfactual",
+            passed=False,
+            hard=True,
+            applicable=True,
+            score=1.0,
+            backend=cfg.counterfactual_backend,
+            detail="no counterfactual_text was produced",
+        )
+    if item.counterfactual_text.strip() == item.text.strip():
+        return CheckResult(
+            name="counterfactual",
+            passed=False,
+            hard=True,
+            applicable=True,
+            score=1.0,
+            backend=cfg.counterfactual_backend,
+            detail="counterfactual is identical to the item: nothing was removed",
+        )
+
+    if cfg.counterfactual_backend == "judge":
+        recoverability = drafter.judge_recoverability(item.counterfactual_text)
+        backend = f"judge:{drafter.model}"
+        detail = f"judged recoverability {recoverability:.2f}"
+    else:
+        # Offline proxy: necessary but NOT sufficient. It only confirms that a
+        # non-trivial span was removed and that no Mandarin remains in the
+        # counterfactual; it cannot tell whether the content is inferable from
+        # context. Labelled as a proxy so it is never mistaken for the real check.
+        from src.data.lang import has_han
+
+        removed_something = len(item.counterfactual_text) < len(item.text)
+        no_han_left = not has_han(item.counterfactual_text)
+        recoverability = 0.0 if (removed_something and no_han_left) else 1.0
+        backend = "proxy"
+        detail = (
+            f"PROXY ONLY (removed_something={removed_something}, "
+            f"no_han_left={no_han_left}); not a substitute for the judge backend"
+        )
+
+    return CheckResult(
+        name="counterfactual",
+        passed=recoverability <= cfg.counterfactual_max_recoverability,
+        hard=cfg.counterfactual_required,
+        applicable=True,
+        score=recoverability,
+        backend=backend,
+        detail=detail,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 4. Multi-judge naturalness
+# ---------------------------------------------------------------------------
+def check_naturalness(
+    item: Item,
+    judges: Sequence[DraftingModel],
+    cfg: ValidationConfig,
+) -> CheckResult:
+    """Rate grammaticality/naturalness across judges; keep on agreement.
+
+    Requires both a mean rating above threshold and a minimum fraction of judges
+    individually above it, so one enthusiastic judge cannot carry an item that the
+    others reject.
+    """
+    if not judges:
+        return CheckResult(
+            name="naturalness",
+            passed=True,
+            hard=False,
+            applicable=False,
+            detail="no judge models configured",
+        )
+    ratings = [j.rate_naturalness(item.text) for j in judges]
+    mean = statistics.fmean(ratings)
+    agreement = sum(1 for r in ratings if r >= cfg.naturalness_min_mean_rating) / len(ratings)
+    passed = mean >= cfg.naturalness_min_mean_rating and agreement >= cfg.naturalness_min_agreement
+    return CheckResult(
+        name="naturalness",
+        passed=passed,
+        hard=False,
+        applicable=True,
+        score=mean,
+        backend=",".join(j.model for j in judges),
+        detail=(
+            f"ratings={[round(r, 2) for r in ratings]} mean={mean:.2f} "
+            f"agreement={agreement:.2f} (need mean>={cfg.naturalness_min_mean_rating}, "
+            f"agreement>={cfg.naturalness_min_agreement})"
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Orchestration
+# ---------------------------------------------------------------------------
+def validate_item(
+    item: Item,
+    drafter: DraftingModel,
+    cfg: ValidationConfig,
+    judges: Sequence[DraftingModel] | None = None,
+    ppl_fn: PerplexityFn | None = None,
+) -> Item:
+    """Run every check and set ``checks``, ``keep`` and ``flags`` on the item."""
+    results = [
+        check_provenance(item),
+        check_back_translation(item, drafter, cfg),
+        check_perplexity(item, cfg, ppl_fn),
+        check_counterfactual(item, drafter, cfg),
+        check_naturalness(item, judges if judges is not None else [drafter], cfg),
+    ]
+    item.checks = {r.name: r.to_dict() for r in results}
+    applicable = [r for r in results if r.applicable]
+    failures = [r for r in applicable if not r.passed]
+    item.keep = not failures
+    item.flags = [
+        (f"HARD:{r.name}" if r.hard else r.name) for r in failures
+    ]
+    return item
+
+
+def validate_dataset(
+    items: list[Item],
+    drafter: DraftingModel,
+    cfg: ValidationConfig,
+    judges: Sequence[DraftingModel] | None = None,
+    ppl_fn: PerplexityFn | None = None,
+) -> list[Item]:
+    """Validate every item in place and log the keep rate."""
+    for item in items:
+        validate_item(item, drafter, cfg, judges=judges, ppl_fn=ppl_fn)
+    kept = sum(1 for i in items if i.keep)
+    logger.info("validation kept %d/%d items", kept, len(items))
+    return items
+
+
+def validation_summary(items: list[Item]) -> dict:
+    """Per-condition keep rates and per-check failure counts.
+
+    Reported because a keep rate that differs sharply by condition is itself a
+    finding: it means the conditions are not equally constructible, which bears on
+    how comparable they are.
+    """
+    conditions = sorted({i.condition for i in items})
+    by_condition = {}
+    for cond in conditions:
+        subset = [i for i in items if i.condition == cond]
+        by_condition[cond] = {
+            "n": len(subset),
+            "kept": sum(1 for i in subset if i.keep),
+            "keep_rate": (sum(1 for i in subset if i.keep) / len(subset)) if subset else 0.0,
+        }
+
+    failures: dict[str, int] = {}
+    inapplicable: dict[str, int] = {}
+    for item in items:
+        for name, check in item.checks.items():
+            if not check["applicable"]:
+                inapplicable[name] = inapplicable.get(name, 0) + 1
+            elif not check["passed"]:
+                failures[name] = failures.get(name, 0) + 1
+
+    return {
+        "n_items": len(items),
+        "n_kept": sum(1 for i in items if i.keep),
+        "keep_rate": (sum(1 for i in items if i.keep) / len(items)) if items else 0.0,
+        "by_condition": by_condition,
+        "failures_by_check": dict(sorted(failures.items(), key=lambda kv: -kv[1])),
+        "inapplicable_by_check": dict(sorted(inapplicable.items(), key=lambda kv: -kv[1])),
+        "hard_checks": list(HARD_CHECKS),
+    }

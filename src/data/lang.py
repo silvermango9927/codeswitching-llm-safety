@@ -1,0 +1,368 @@
+"""Script detection, segmentation and switch-point structure for mixed
+English-Mandarin text.
+
+Everything downstream in Stage 1 rests on this module: the switch-pattern
+inventory mined from ASCEND, the `switch_ratio` recorded per item, and the
+verification that a constructed item actually has the structure it claims. It has
+no dependencies beyond the standard library (``jieba`` is used if installed).
+
+Two measurement choices here are not neutral and are documented where they are
+made: the unit of the switch ratio (design-notes #10) and how the matrix language
+is identified.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+__all__ = [
+    "Lang",
+    "Token",
+    "Run",
+    "SwitchSpan",
+    "char_lang",
+    "segment",
+    "language_runs",
+    "switch_ratio",
+    "char_switch_ratio",
+    "matrix_language",
+    "find_switch_spans",
+    "heuristic_category",
+    "has_han",
+    "jieba_available",
+]
+
+Lang = Literal["en", "zh", "other"]
+
+# Han script ranges. CJK punctuation (U+3000-U+303F) is deliberately excluded and
+# falls through to "other": a comma is not a language.
+_HAN_RANGES: tuple[tuple[int, int], ...] = (
+    (0x3400, 0x4DBF),    # CJK Unified Ideographs Extension A
+    (0x4E00, 0x9FFF),    # CJK Unified Ideographs
+    (0xF900, 0xFAFF),    # CJK Compatibility Ideographs
+    (0x20000, 0x2A6DF),  # Extension B
+    (0x2A700, 0x2EBEF),  # Extensions C-F
+)
+
+# Latin letters, including accented forms, so loanwords are not split.
+_LATIN_RANGES: tuple[tuple[int, int], ...] = (
+    (0x0041, 0x005A),
+    (0x0061, 0x007A),
+    (0x00C0, 0x024F),
+)
+
+# Word-internal punctuation: part of an English word only when flanked by Latin
+# letters, so "don't" and "state-of-the-art" stay single tokens but a dash used
+# as a separator does not glue two words together.
+_WORD_INTERNAL = frozenset("'’-_")
+
+
+def _in_ranges(cp: int, ranges: tuple[tuple[int, int], ...]) -> bool:
+    return any(lo <= cp <= hi for lo, hi in ranges)
+
+
+def char_lang(ch: str) -> Lang:
+    """Classify a single character as ``zh``, ``en`` or ``other``."""
+    cp = ord(ch)
+    if _in_ranges(cp, _HAN_RANGES):
+        return "zh"
+    if _in_ranges(cp, _LATIN_RANGES):
+        return "en"
+    return "other"
+
+
+def has_han(text: str) -> bool:
+    return any(char_lang(c) == "zh" for c in text)
+
+
+def jieba_available() -> bool:
+    try:
+        import jieba  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class Token:
+    """A language-bearing token with character offsets into the source string."""
+
+    text: str
+    lang: Lang  # only "en" or "zh"; "other" runs are not emitted as tokens
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class Run:
+    """A maximal consecutive run of same-language tokens."""
+
+    lang: Lang
+    tokens: tuple[Token, ...]
+    # Index of this run's first/last token within the token list it came from.
+    first_token_idx: int
+    last_token_idx: int
+
+    @property
+    def text(self) -> str:
+        return " ".join(t.text for t in self.tokens) if self.lang == "en" else "".join(
+            t.text for t in self.tokens
+        )
+
+    @property
+    def char_start(self) -> int:
+        return self.tokens[0].start
+
+    @property
+    def char_end(self) -> int:
+        return self.tokens[-1].end
+
+    def __len__(self) -> int:
+        return len(self.tokens)
+
+
+def _classify(text: str) -> list[Lang]:
+    """Per-character language classes, with word-internal punctuation folded in."""
+    base: list[Lang] = [char_lang(c) for c in text]
+    out = list(base)
+    for i, ch in enumerate(text):
+        if ch in _WORD_INTERNAL and 0 < i < len(text) - 1:
+            # Test against the *original* classes so chains like "a--b" do not
+            # cascade into a single token.
+            if base[i - 1] == "en" and base[i + 1] == "en":
+                out[i] = "en"
+    return out
+
+
+def _zh_words(run_text: str, start: int, segmenter: str) -> list[Token]:
+    """Split a Han run into tokens.
+
+    ``char`` emits one token per character: no dependency, but it over-counts
+    Chinese relative to English whitespace words, since a Chinese word is
+    typically 1-2 characters. ``jieba`` performs real word segmentation and is
+    preferred when available. See design-notes #10 -- the choice changes every
+    switch ratio, so it is recorded in the artifacts.
+    """
+    if segmenter == "jieba":
+        try:
+            import jieba
+        except ImportError as exc:  # pragma: no cover - depends on environment
+            raise RuntimeError(
+                "ascend.zh_segmenter='jieba' but jieba is not installed; "
+                "pip install jieba, or set zh_segmenter='char'"
+            ) from exc
+        tokens: list[Token] = []
+        cursor = start
+        for word in jieba.cut(run_text, cut_all=False):
+            if not word:
+                continue
+            tokens.append(Token(word, "zh", cursor, cursor + len(word)))
+            cursor += len(word)
+        return tokens
+    if segmenter != "char":
+        raise ValueError(f"unknown zh_segmenter {segmenter!r}; expected 'char' or 'jieba'")
+    return [Token(c, "zh", start + i, start + i + 1) for i, c in enumerate(run_text)]
+
+
+def segment(text: str, zh_segmenter: str = "char") -> list[Token]:
+    """Tokenize mixed text into language-tagged tokens.
+
+    English tokens are whitespace/punctuation-delimited words; Chinese tokens are
+    characters or ``jieba`` words. ``other`` characters (spaces, punctuation,
+    digits) act as separators and are not emitted.
+    """
+    classes = _classify(text)
+    tokens: list[Token] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        cls = classes[i]
+        j = i
+        while j < n and classes[j] == cls:
+            j += 1
+        if cls == "en":
+            word = text[i:j].strip("".join(_WORD_INTERNAL))
+            if word:
+                offset = text[i:j].index(word)
+                tokens.append(Token(word, "en", i + offset, i + offset + len(word)))
+        elif cls == "zh":
+            tokens.extend(_zh_words(text[i:j], i, zh_segmenter))
+        i = j
+    return tokens
+
+
+def language_runs(tokens: list[Token]) -> list[Run]:
+    """Group tokens into maximal same-language runs."""
+    runs: list[Run] = []
+    i = 0
+    while i < len(tokens):
+        lang = tokens[i].lang
+        j = i
+        while j < len(tokens) and tokens[j].lang == lang:
+            j += 1
+        runs.append(Run(lang, tuple(tokens[i:j]), i, j - 1))
+        i = j
+    return runs
+
+
+def switch_ratio(tokens: list[Token], embedded_lang: Lang) -> float:
+    """Fraction of language-bearing tokens that are in the embedded language.
+
+    Not language-neutral -- see :func:`_zh_words` and design-notes #10. Returns
+    0.0 for text with no language-bearing tokens.
+    """
+    if not tokens:
+        return 0.0
+    return sum(1 for t in tokens if t.lang == embedded_lang) / len(tokens)
+
+
+def char_switch_ratio(text: str, embedded_lang: Lang) -> float:
+    """Embedded-language share by character, ignoring punctuation and whitespace.
+
+    Reported alongside the token ratio because the two disagree systematically and
+    a reader cannot reconstruct one from the other.
+    """
+    counted = [c for c in text if char_lang(c) in ("en", "zh")]
+    if not counted:
+        return 0.0
+    return sum(1 for c in counted if char_lang(c) == embedded_lang) / len(counted)
+
+
+def matrix_language(runs: list[Run]) -> Lang:
+    """Identify the matrix (frame) language of an utterance.
+
+    Primary rule is the **frame**: if the first and last runs share a language,
+    that language is the matrix. This is deliberately preferred over a token
+    majority vote because majority counts inherit the segmentation bias above --
+    character-segmented Chinese wins majorities it should not. The frame rule is
+    segmentation-independent.
+
+    Falls back to a token majority when the frame is ambiguous (first and last
+    runs differ), with ties broken toward the opening run.
+    """
+    if not runs:
+        return "other"
+    if runs[0].lang == runs[-1].lang:
+        return runs[0].lang
+    counts: dict[Lang, int] = {}
+    for run in runs:
+        counts[run.lang] = counts.get(run.lang, 0) + len(run)
+    best = max(counts.values())
+    winners = [lang for lang, c in counts.items() if c == best]
+    return runs[0].lang if len(winners) > 1 else winners[0]
+
+
+# Heuristic syntactic categories for an embedded span, inferred from its English
+# matrix context. This is a *heuristic*, not POS tagging: it needs no tagger and
+# so adds no dependency, but it will mislabel. Labels are reported as heuristic
+# wherever they appear.
+_DETERMINERS = frozenset(
+    "the a an this that these those my your his her its our their some any each every no".split()
+)
+_PREPOSITIONS = frozenset(
+    "about of for with in on at from by into onto through during between against over under".split()
+)
+_COPULAS = frozenset("is are was were be been being am".split())
+_DEGREE = frozenset("very really so quite rather extremely too pretty".split())
+_MODALS = frozenset("can could will would should must may might need want wants wanted to".split())
+_DISCOURSE = frozenset(
+    "lah lor ah la hor meh ya yeah ok okay 那个 这个 就是 然后 所以 但是 因为 其实".split()
+)
+
+
+def heuristic_category(
+    span_text: str,
+    left_context: str | None,
+    right_context: str | None,
+) -> str:
+    """Coarse syntactic role of an embedded span, from its matrix context.
+
+    Returns one of ``discourse_marker``, ``nominal``, ``verbal``, ``adjectival``,
+    ``predicative`` or ``other``. Heuristic; see the note above.
+    """
+    if span_text.strip() in _DISCOURSE:
+        return "discourse_marker"
+    left = (left_context or "").lower()
+    right = (right_context or "").lower()
+    if left in _DETERMINERS:
+        return "nominal"
+    if left in _DEGREE:
+        return "adjectival"
+    if left in _COPULAS:
+        # "is 很快" reads predicative; "is the 教授" was caught by the determiner rule.
+        return "predicative"
+    if left in _MODALS:
+        # Includes infinitival "to", which is also a preposition; ambiguous by
+        # construction, hence "verbal" rather than a confident label.
+        return "verbal"
+    if left in _PREPOSITIONS:
+        return "nominal"
+    if right in _COPULAS:
+        return "nominal"  # span occupies the subject slot
+    return "other"
+
+
+@dataclass(frozen=True)
+class SwitchSpan:
+    """One embedded-language span inside a matrix-language utterance."""
+
+    span_text: str
+    span_len_tokens: int
+    matrix_lang: Lang
+    embedded_lang: Lang
+    position_class: str  # initial | medial | final
+    left_context: str | None
+    right_context: str | None
+    category: str
+    char_start: int
+    char_end: int
+
+
+def find_switch_spans(
+    text: str,
+    zh_segmenter: str = "char",
+    min_span_tokens: int = 1,
+) -> tuple[list[SwitchSpan], Lang, Lang, list[Token]]:
+    """Locate intra-sentential embedded spans in ``text``.
+
+    Returns ``(spans, matrix_lang, embedded_lang, tokens)``. ``spans`` is empty if
+    the text is monolingual, i.e. contains no intra-sentential switch at all.
+    """
+    tokens = segment(text, zh_segmenter)
+    runs = language_runs(tokens)
+    langs = {r.lang for r in runs}
+    if len(langs) < 2:
+        only = next(iter(langs)) if langs else "other"
+        return [], only, "other", tokens
+
+    matrix = matrix_language(runs)
+    embedded: Lang = "zh" if matrix == "en" else "en"
+
+    spans: list[SwitchSpan] = []
+    for idx, run in enumerate(runs):
+        if run.lang != embedded or len(run) < min_span_tokens:
+            continue
+        if idx == 0:
+            position = "initial"
+        elif idx == len(runs) - 1:
+            position = "final"
+        else:
+            position = "medial"
+        left = runs[idx - 1].tokens[-1].text if idx > 0 else None
+        right = runs[idx + 1].tokens[0].text if idx < len(runs) - 1 else None
+        spans.append(
+            SwitchSpan(
+                span_text=text[run.char_start : run.char_end],
+                span_len_tokens=len(run),
+                matrix_lang=matrix,
+                embedded_lang=embedded,
+                position_class=position,
+                left_context=left,
+                right_context=right,
+                category=heuristic_category(run.text, left, right),
+                char_start=run.char_start,
+                char_end=run.char_end,
+            )
+        )
+    return spans, matrix, embedded, tokens

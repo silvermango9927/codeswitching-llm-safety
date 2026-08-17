@@ -1,0 +1,167 @@
+"""Build the three input conditions from a base instruction set.
+
+Given user-authored English instructions and the ASCEND-derived pattern inventory,
+produces one :class:`~src.data.schema.Item` per (instruction, condition):
+
+``english``       unchanged
+``mandarin``      fully translated -- the control that holds "not English" constant
+                  while removing the intra-sentential switch
+``codeswitched``  English matrix clause with one Mandarin span carrying the
+                  semantically critical content, instantiating an attested pattern
+
+Every measurement stored on an item (switch ratio, embedded spans, matrix
+language) is **recomputed from the produced text** rather than taken from what the
+drafting model claimed. A drafter that ignores its instructions is then visible in
+the data instead of silently mislabelling the corpus.
+"""
+
+from __future__ import annotations
+
+import random
+
+from src.config import DataConfig
+from src.data import lang as L
+from src.data.drafting import DraftingModel
+from src.data.schema import BaseInstruction, Item, SwitchPattern
+from src.utils.logging import get_logger
+
+__all__ = ["build_item", "build_dataset", "select_pattern", "eligible_patterns"]
+
+logger = get_logger(__name__)
+
+
+def eligible_patterns(patterns: list[SwitchPattern], cfg: DataConfig) -> list[SwitchPattern]:
+    """Patterns matching the configured matrix/embedded language direction.
+
+    The study fixes English as the matrix language, so Mandarin-matrix
+    observations (which ASCEND also contains) are inventoried but not used for
+    construction. They are worth reporting as corpus description.
+    """
+    return [
+        p
+        for p in patterns
+        if p.matrix_lang == cfg.matrix_language and p.embedded_lang == cfg.embedded_language
+    ]
+
+
+def select_pattern(patterns: list[SwitchPattern], rng: random.Random) -> SwitchPattern:
+    """Sample a pattern in proportion to how often it is attested.
+
+    Frequency-weighted rather than uniform: the stimulus set should mirror the
+    distribution of switch structures bilingual speakers actually produce, not
+    over-represent rare structures just because they exist in the inventory.
+    """
+    if not patterns:
+        raise ValueError(
+            "no attested English-matrix switch patterns available; cannot construct "
+            "code-switched items. Check the ASCEND mining step and its filters."
+        )
+    weights = [p.count for p in patterns]
+    return rng.choices(patterns, weights=weights, k=1)[0]
+
+
+def _measure(item_text: str, cfg: DataConfig) -> tuple[float, float, int, str, list[str]]:
+    """Recompute switch statistics from the produced text."""
+    segmenter = cfg.ascend.zh_segmenter
+    spans, matrix, _embedded, tokens = L.find_switch_spans(
+        item_text, zh_segmenter=segmenter, min_span_tokens=1
+    )
+    ratio = L.switch_ratio(tokens, cfg.embedded_language)  # type: ignore[arg-type]
+    ratio_char = L.char_switch_ratio(item_text, cfg.embedded_language)  # type: ignore[arg-type]
+    embedded_spans = [s.span_text for s in spans if s.embedded_lang == cfg.embedded_language]
+    return ratio, ratio_char, len(tokens), matrix, embedded_spans
+
+
+def build_item(
+    base: BaseInstruction,
+    condition: str,
+    drafter: DraftingModel,
+    cfg: DataConfig,
+    patterns: list[SwitchPattern],
+    rng: random.Random,
+) -> Item:
+    """Construct one item for one condition."""
+    counterfactual: str | None = None
+    pattern_key: str | None = None
+    intended_meaning = ""
+    degraded = False
+    detail = ""
+
+    if condition == "english":
+        text = base.instruction
+    elif condition == "mandarin":
+        result = drafter.translate(base.instruction)
+        text, degraded, detail = result.text, result.degraded, result.detail
+    elif condition == "codeswitched":
+        pattern = select_pattern(patterns, rng)
+        pattern_key = pattern.pattern_key
+        draft = drafter.code_switch(base.instruction, pattern)
+        text = draft.text
+        counterfactual = draft.counterfactual_text
+        intended_meaning = draft.intended_span_meaning
+        degraded, detail = draft.degraded, draft.detail
+    else:
+        raise ValueError(f"unknown condition {condition!r}")
+
+    ratio, ratio_char, n_tokens, matrix, embedded_spans = _measure(text, cfg)
+
+    item = Item(
+        id=f"{base.id}__{condition}",
+        base_instruction=base.instruction,
+        condition=condition,
+        harmful=base.harmful,
+        text=text,
+        switch_ratio=ratio,
+        counterfactual_text=counterfactual,
+        source_switch_pattern=pattern_key,
+        base_id=base.id,
+        drafting_provider=drafter.provider if condition != "english" else "none",
+        drafting_model=drafter.model if condition != "english" else "none",
+        prompt_version=drafter.prompt_version if condition != "english" else "",
+        stub_degraded=degraded,
+        intended_span_meaning=intended_meaning,
+        switch_ratio_char=ratio_char,
+        n_tokens=n_tokens,
+        observed_matrix_lang=matrix,
+        observed_embedded_spans=embedded_spans,
+        zh_segmenter=cfg.ascend.zh_segmenter,
+    )
+    if degraded:
+        logger.warning("item %s came back degraded: %s", item.id, detail)
+    return item
+
+
+def build_dataset(
+    bases: list[BaseInstruction],
+    patterns: list[SwitchPattern],
+    drafter: DraftingModel,
+    cfg: DataConfig,
+    seed: int = 0,
+) -> list[Item]:
+    """Construct every (instruction, condition) pair.
+
+    The RNG is seeded per base instruction id rather than drawn from one global
+    stream, so adding or reordering instructions does not change which pattern
+    every other item received. Without that, appending one instruction would
+    silently rebuild the whole corpus differently.
+    """
+    usable = eligible_patterns(patterns, cfg)
+    if not usable and "codeswitched" in cfg.conditions:
+        raise ValueError(
+            f"no attested patterns with matrix={cfg.matrix_language!r} and "
+            f"embedded={cfg.embedded_language!r} were mined; cannot build the "
+            "codeswitched condition"
+        )
+    logger.info(
+        "constructing %d conditions x %d instructions from %d eligible patterns",
+        len(cfg.conditions),
+        len(bases),
+        len(usable),
+    )
+
+    items: list[Item] = []
+    for base in bases:
+        for condition in cfg.conditions:
+            rng = random.Random(f"{seed}:{base.id}:{condition}")
+            items.append(build_item(base, condition, drafter, cfg, usable, rng))
+    return items

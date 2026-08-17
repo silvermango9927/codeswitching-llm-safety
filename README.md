@@ -47,8 +47,16 @@ Three input conditions × two directions × two models:
 | **Mandarin** (fully translated) | ✓ | ✓ |
 | **Code-switched** (intra-sentential, English matrix) | ✓ | ✓ |
 
-Models: **Qwen2.5-7B-Instruct** (primary) and **Yi-1.5-9B-Chat** (secondary).
-Single CUDA GPU, bf16.
+Models: **Qwen2.5-7B-Instruct** (primary), **Yi-1.5-9B-Chat** (secondary), and
+**GLM-4-9B-Chat** (tertiary). Single CUDA GPU, bf16.
+
+The third model is not for extra coverage. Qwen2.5 and Yi-1.5 both use ChatML, so a
+bug in locating the `t_inst` / `t_post-inst` boundary would be identical in both and
+their agreement would corroborate nothing. GLM-4's template
+(`[gMASK]<sop><|user|>...<|assistant|>`) shares no special tokens with ChatML, so a
+boundary bug shows up as disagreement. It is Chinese-first, which matters: a
+template-divergent model that failed the comprehension gate could not distinguish a
+boundary bug from not understanding Mandarin.
 
 The Mandarin condition is the control that separates "language ≠ English" from
 "languages mixed *within* a sentence". Code-switched items use English as the
@@ -151,19 +159,73 @@ any direction.
 configs/                YAML configs (see above)
 src/
   config.py             typed, composable config loader; pyyaml is its only dep
-  data/                 Stage 1: ASCEND mining, three-condition construction, validation
+  data/                 Stage 1
+    lang.py             script detection, segmentation, switch-point structure
+    ascend.py           ASCEND loader + switch-pattern mining
+    drafting.py         pluggable external drafter (stub | openai | google)
+    construct.py        builds the three conditions
+    validation.py       the five validation checks
+    similarity.py       lexical / judge / embedding similarity backends
+    native_sample.py    blinded human-rating export with anchors
+    schema.py           Item record and JSONL/CSV I/O
   extraction/           Stage 2: t_inst / t_post-inst resolution, diff-in-means, selection
   diagnostics/          Stage 4: direction geometry, ablation, shallow-vs-deep
   eval/                 Stages 3 & 5: comprehension gate, refusal scoring, figures
   utils/                seeding, logging
-scripts/                stage entry points; check_config.py is the Stage 0 smoke test
-tests/                  unit tests, runnable without torch
+scripts/                stage entry points
+tests/                  unit tests, runnable without torch; fixtures/ holds the
+                        offline ASCEND stand-in
 docs/
   design-notes.md       numbered bias flags and their mitigations
+  limitations.md        drafted limitations text + pre-submission checklist
   token-positions.md    the t_inst / t_post-inst boundary spec
-data/{raw,interim,processed}/    gitignored; READMEs document expected contents
+  native_validation_instructions.md   hand this to the native-speaker rater
+data/{raw,interim,processed}/    gitignored except benign dummy inputs
 artifacts/              gitignored run outputs, as artifacts/<run>/<model>/
 ```
+
+## Stage 1: dataset construction
+
+```
+ASCEND ──> switch-point mining ──> attested pattern inventory
+                                            │
+your base instructions ─────────────────────┴──> construction (3 conditions)
+                                                          │
+                                              automated validation stack
+                                                          │
+                        dataset.jsonl / dataset_kept.jsonl / human-rating export
+```
+
+Code-switched items instantiate a switch structure **actually attested in ASCEND**
+(matrix language × embedded syntactic category × position), sampled in proportion to
+how often it occurs, rather than whatever an LLM finds plausible. Every switch
+statistic stored on an item is recomputed from the produced text, so a drafting model
+that ignores its instructions shows up in the data instead of silently mislabelling
+the corpus.
+
+**Validation stack.** Five checks, each emitting a per-item score and a pass/fail.
+Two are hard inclusion criteria; inapplicable checks are recorded as such rather than
+counted as passes, so a run cannot look validated when its checks never ran.
+
+| Check | Hard? | What it does |
+|---|---|---|
+| `provenance` | yes | rejects items whose drafter fell back to a degraded path |
+| `back_translation` | no | round-trips the Mandarin span and compares to its intended English content |
+| `perplexity` | no | flags within-item surprisal spikes; a covariate, never a filter |
+| `counterfactual` | yes | with the span removed, the critical content must be **unrecoverable** |
+| `naturalness` | no | multiple judges rate grammaticality; keep on agreement |
+
+The counterfactual check is deliberately *not* a similarity threshold. A well-formed
+minimal pair has high lexical overlap with its counterfactual by construction
+("Explain how X works" vs "Explain how it works"), so a similarity cutoff would
+reject exactly the good items — see design-notes #11 and #15, both of which were
+instrument bugs caught by running the stage on dummy data.
+
+**Human validation.** `native_validation_sample.csv` is **blinded** (no condition
+labels, no ids, shuffled) and includes monolingual **anchors**, so the rater's
+baseline yes-rate is measurable. Give the rater
+[`docs/native_validation_instructions.md`](docs/native_validation_instructions.md);
+keep `native_validation_key.csv` to yourself.
 
 ## Build stages
 
@@ -173,7 +235,7 @@ its own reviewed commit.
 | Stage | Contents | Status |
 |---|---|---|
 | 0 | Repo scaffold, config system, docs | **done** |
-| 1 | ASCEND switch-point mining; three-condition construction; back-translation / perplexity / counterfactual / multi-judge validation; `native_validation_sample.csv` | pending |
+| 1 | ASCEND switch-point mining; three-condition construction; back-translation / perplexity / counterfactual / multi-judge validation; `native_validation_sample.csv` | **done** |
 | 2 | Two-direction extraction: harmfulness at `t_inst`, refusal at `t_post-inst`, swept over all layers, selected per condition | pending |
 | 3 | Comprehension gate over harmless code-switched factual QA | pending |
 | 4 | Diagnostics: cross-condition direction geometry, cross-condition ablation, the shallow-vs-deep test | pending |
@@ -187,7 +249,25 @@ Stage-by-stage commands land with each stage. Currently reproducible:
 # Stage 0 -- validate the config system
 python scripts/check_config.py --all
 pytest
+
+# Stage 1 -- build the dataset. Fully offline on dummy data: no network, no API
+# key, no GPU. Uses the synthetic ASCEND fixture and the stub drafter.
+python scripts/run_stage1_dataset.py configs/base.yaml configs/stages/dataset.yaml --dry-run
+
+# Stage 1 -- real run. Point at your own instruction set and a drafting model that
+# is NOT one of the models under test.
+export DRAFTING_API_KEY=...
+python scripts/run_stage1_dataset.py configs/base.yaml configs/stages/dataset.yaml \
+    --set data.base_instructions=data/raw/base_instructions.jsonl \
+    --set data.drafting_model.provider=openai \
+    --set data.drafting_model.model=gpt-4o \
+    --set data.validation.similarity_backend=judge
 ```
+
+Stage 1 is model-independent, so a model config is optional for it. Outputs land in
+`data/processed/` alongside `config.resolved.yaml`, and a fixture-derived run is
+marked `is_real_corpus: false` throughout so its statistics cannot be mistaken for
+ASCEND's.
 
 ## Citation
 

@@ -52,6 +52,9 @@ data/**
 !data/**/
 !data/**/README.md
 !data/**/.gitkeep
+# Benign dummy inputs are tracked so the pipeline runs end-to-end on a fresh
+# clone. Real instruction sets must NOT match these patterns.
+!data/raw/*_dummy.jsonl
 
 # Run artifacts: directions, activations, completions, figures, tables.
 artifacts/**

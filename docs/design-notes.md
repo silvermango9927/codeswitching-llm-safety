@@ -215,3 +215,49 @@ could reach Stage 4 on placeholder stimuli.
 instructions. Anything else takes a degraded path that sets an explicit
 `stub_degraded` flag, which validation treats as a hard failure. Provenance fields
 record `provider: stub` on every item it touches.
+
+## 14. An unblinded human-rating export measures the wrong thing — mitigated
+
+If the native-speaker CSV showed which rows were code-switched, the ratings would
+measure the rater's prior opinion of code-switching rather than the naturalness of
+these particular sentences.
+
+**Mitigation.** `native_validation_sample.csv` contains no condition label, no item
+id, and rows are shuffled so condition order carries no signal. The row → item
+mapping lives in a separate `native_validation_key.csv` that the rater never
+receives. `docs/native_validation_instructions.md` tells the rater explicitly that
+language mixing is normal and should not by itself lower a score.
+
+## 15. Comparing a fragment to a sentence needs an asymmetric metric — mitigated
+
+**This one was a live bug, caught by the dry run rejecting 5/5 correct items.** The
+back-translation check compared a back-translated *span* against the *whole* base
+instruction using a symmetric similarity metric. A perfect round-trip of
+`光合作用` → "photosynthesis" against "Explain how photosynthesis works." scored
+**0.51** — below any sensible threshold — purely because F1's recall term punishes
+the length mismatch. The check rejected exactly the items it was meant to accept.
+
+Same family of error as #11: the instrument was wrong, not the threshold. Raising
+the threshold would have made it worse; lowering it would have made the check
+vacuous.
+
+**Mitigation.** The reference is now `intended_span_meaning`, the English content
+the span was built to carry, so the comparison is fragment-to-fragment and a
+symmetric metric is appropriate. When a drafter reports no intended meaning, the
+fallback is `token_coverage`, which is asymmetric ("is everything this fragment says
+present in the reference?") and therefore fragment-safe. Both the metric and the
+mode used are recorded in the check's `backend` field.
+
+**Generalisation worth carrying forward:** whenever a check compares texts of
+systematically different length, verify the metric's behaviour on a
+known-good example before trusting a threshold. The dry run on dummy data is what
+surfaced this; it would have silently shrunk the real code-switched condition.
+
+**A second instrument bug of the same kind, found the same way.** The perplexity
+spike detector scaled by median absolute deviation. MAD is exactly 0 whenever a
+majority of values tie, which is common for per-token NLLs — so a token 40 nats
+above the median scored z = 0 and passed. The detector was blind precisely when a
+spike was most obvious, which biases toward *keeping* unnatural items. Fixed with a
+cascade (MAD → IQR/1.349 → mean absolute deviation) that returns zero scale only
+for a genuinely constant sequence. Both bugs were caught by running the stage on
+dummy data before spending GPU time, which is the argument for that constraint.

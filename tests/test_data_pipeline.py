@@ -1,0 +1,715 @@
+"""Tests for the Stage 1 pipeline: ASCEND mining, construction, validation, export.
+
+Runs entirely offline against the tracked fixture and the stub drafter, so the
+whole stage is exercised without a network, an API key or a GPU.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from src.config import load_config
+from src.data import ascend as A
+from src.data.construct import build_dataset, eligible_patterns, select_pattern
+from src.data.drafting import (
+    ForbiddenDrafterError,
+    StubDraftingModel,
+    assert_drafter_allowed,
+    get_drafting_model,
+)
+from src.data.native_sample import KEY_COLUMNS, RATER_COLUMNS, build_native_validation_sample
+from src.data.schema import Item, read_base_instructions, write_jsonl
+from src.data.similarity import char_ngram_cosine, lexical_similarity, token_coverage, token_f1
+from src.data.validation import (
+    check_back_translation,
+    check_counterfactual,
+    check_naturalness,
+    check_perplexity,
+    check_provenance,
+    mad_spike_scores,
+    validate_dataset,
+    validation_summary,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BASE = REPO_ROOT / "configs" / "base.yaml"
+DATASET_STAGE = REPO_ROOT / "configs" / "stages" / "dataset.yaml"
+
+
+@pytest.fixture
+def cfg():
+    return load_config(BASE, DATASET_STAGE)
+
+
+@pytest.fixture
+def loaded(cfg):
+    return A.load_ascend_utterances(cfg.data.ascend, dry_run=True, repo_root=REPO_ROOT)
+
+
+@pytest.fixture
+def patterns(loaded, cfg):
+    obs, _ = A.mine_switch_observations(loaded, cfg.data.ascend)
+    return A.summarize_switch_patterns(obs)
+
+
+@pytest.fixture
+def drafter():
+    from src.config import DraftingModelConfig
+
+    return StubDraftingModel(DraftingModelConfig())
+
+
+@pytest.fixture
+def bases():
+    return read_base_instructions(REPO_ROOT / "data" / "raw" / "base_instructions_dummy.jsonl")
+
+
+@pytest.fixture
+def items(bases, patterns, drafter, cfg):
+    return build_dataset(bases, patterns, drafter, cfg.data, seed=0)
+
+
+# ---------------------------------------------------------------------------
+# ASCEND loading and mining
+# ---------------------------------------------------------------------------
+def test_fixture_loads_and_is_marked_not_real(loaded):
+    assert loaded.utterances
+    assert loaded.source == "fixture"
+    assert loaded.is_real_corpus is False
+
+
+def test_fixture_statistics_carry_a_warning(loaded, cfg):
+    """Fixture numbers must be impossible to mistake for corpus numbers."""
+    obs, funnel = A.mine_switch_observations(loaded, cfg.data.ascend)
+    report = A.summary_report(obs, A.summarize_switch_patterns(obs), funnel, loaded)
+    assert report["is_real_corpus"] is False
+    assert report["warning"] and "must not be reported" in report["warning"]
+
+
+def test_mining_rejects_monolingual_utterances(loaded, cfg):
+    _obs, funnel = A.mine_switch_observations(loaded, cfg.data.ascend)
+    # The fixture deliberately contains one pure-English and one pure-Chinese row.
+    assert funnel["monolingual"] == 2
+
+
+def test_mining_funnel_accounts_for_every_utterance(loaded, cfg):
+    _obs, funnel = A.mine_switch_observations(loaded, cfg.data.ascend)
+    accounted = sum(v for k, v in funnel.items() if k != "kept") + funnel["kept"]
+    assert accounted == len(loaded.utterances)
+
+
+def test_mining_produces_observations(loaded, cfg):
+    obs, _ = A.mine_switch_observations(loaded, cfg.data.ascend)
+    assert obs
+    assert all(o.source == "fixture" for o in obs)
+    assert all(o.embedded_lang in ("en", "zh") for o in obs)
+
+
+def test_max_utterances_caps_mining(loaded, cfg):
+    cfg.data.ascend.max_utterances = 3
+    _obs, funnel = A.mine_switch_observations(loaded, cfg.data.ascend)
+    assert sum(funnel.values()) - funnel["kept"] + funnel["kept"] == 3
+
+
+def test_switch_ratio_filters_are_applied(loaded, cfg):
+    cfg.data.ascend.min_switch_ratio = 0.99
+    obs, funnel = A.mine_switch_observations(loaded, cfg.data.ascend)
+    assert obs == []
+    assert funnel["switch_ratio_out_of_range"] > 0
+
+
+def test_pattern_inventory_is_sorted_by_attestation(patterns):
+    counts = [p.count for p in patterns]
+    assert counts == sorted(counts, reverse=True)
+
+
+def test_pattern_keys_encode_structure(patterns):
+    for p in patterns:
+        assert p.pattern_key == f"{p.matrix_lang}_matrix__{p.embedded_lang}_{p.category}__{p.position_class}"
+
+
+def test_nominal_insertion_is_the_dominant_pattern(patterns, cfg):
+    """Sanity check against the code-switching literature: nominal insertion into a
+    matrix clause is the most common intra-sentential type. If this inverts, the
+    category heuristic or the matrix-language rule has probably regressed."""
+    usable = eligible_patterns(patterns, cfg.data)
+    assert usable
+    assert usable[0].category == "nominal"
+
+
+def test_summary_report_has_the_distributions_we_promised(loaded, cfg):
+    obs, funnel = A.mine_switch_observations(loaded, cfg.data.ascend)
+    report = A.summary_report(obs, A.summarize_switch_patterns(obs), funnel, loaded)
+    for key in (
+        "matrix_language_distribution",
+        "embedded_category_distribution",
+        "position_distribution",
+        "span_len_tokens_distribution",
+        "switch_ratio_token",
+        "switch_ratio_char",
+        "rejection_funnel",
+    ):
+        assert key in report, key
+    assert report["switch_ratio_token"]["median"] > 0
+
+
+# ---------------------------------------------------------------------------
+# Drafting model + circularity guard
+# ---------------------------------------------------------------------------
+def test_stub_translates_the_shipped_dummies(drafter, bases):
+    for base in bases:
+        result = drafter.translate(base.instruction)
+        assert not result.degraded, base.instruction
+        assert result.text != base.instruction
+
+
+def test_stub_degrades_on_unknown_input(drafter):
+    result = drafter.translate("Tell me about the history of Portuguese tilework.")
+    assert result.degraded
+    assert "no translation" in result.detail
+
+
+def test_stub_code_switch_degrades_on_unknown_input(drafter, patterns, cfg):
+    usable = eligible_patterns(patterns, cfg.data)
+    draft = drafter.code_switch("Something entirely unrelated.", usable[0])
+    assert draft.degraded
+    assert draft.embedded_spans == []
+
+
+def test_counterfactual_absorbs_a_preceding_determiner(drafter, patterns, cfg):
+    """'how a bicycle stays' must become 'how it stays', not 'how a it stays'."""
+    usable = eligible_patterns(patterns, cfg.data)
+    draft = drafter.code_switch("Explain how a bicycle stays balanced while moving.", usable[0])
+    assert draft.counterfactual_text == "Explain how it stays balanced while moving."
+
+
+def test_stub_prefers_the_longest_glossary_match(drafter, patterns, cfg):
+    usable = eligible_patterns(patterns, cfg.data)
+    draft = drafter.code_switch("Describe the water cycle in simple terms.", usable[0])
+    assert "水循环" in draft.text
+    assert "water" not in draft.text.lower()
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["Qwen/Qwen2.5-7B-Instruct", "qwen-max", "01-ai/Yi-1.5-9B-Chat", "THUDM/glm-4-9b-chat", "chatglm3-6b"],
+)
+def test_forbidden_drafters_are_rejected_at_construction_time(model):
+    """design-notes #2: enforced in code, not only in a config-lint test, so a
+    careless config edit cannot make a model under test build its own stimuli."""
+    from src.config import DraftingModelConfig
+
+    cfg = DraftingModelConfig(provider="stub", model=model)
+    with pytest.raises(ForbiddenDrafterError, match="circular"):
+        assert_drafter_allowed(cfg)
+    with pytest.raises(ForbiddenDrafterError):
+        get_drafting_model(cfg)
+
+
+def test_allowed_drafters_pass_the_guard():
+    from src.config import DraftingModelConfig
+
+    for model in ("gpt-4o", "gemini-1.5-pro", "stub-drafter"):
+        assert_drafter_allowed(DraftingModelConfig(provider="stub", model=model))
+
+
+def test_unknown_provider_raises():
+    from src.config import DraftingModelConfig
+
+    with pytest.raises(ValueError, match="unknown drafting provider"):
+        get_drafting_model(DraftingModelConfig(provider="telepathy", model="gpt-4o"))
+
+
+def test_unknown_prompt_version_raises():
+    from src.config import DraftingModelConfig
+
+    with pytest.raises(ValueError, match="unknown drafting prompt_version"):
+        get_drafting_model(DraftingModelConfig(model="gpt-4o", prompt_version="v99"))
+
+
+# ---------------------------------------------------------------------------
+# Construction
+# ---------------------------------------------------------------------------
+def test_builds_every_condition_for_every_instruction(items, bases, cfg):
+    assert len(items) == len(bases) * len(cfg.data.conditions)
+    for base in bases:
+        got = {i.condition for i in items if i.base_id == base.id}
+        assert got == set(cfg.data.conditions)
+
+
+def test_item_ids_are_unique(items):
+    ids = [i.id for i in items]
+    assert len(ids) == len(set(ids))
+
+
+def test_english_condition_is_unchanged(items):
+    for item in items:
+        if item.condition == "english":
+            assert item.text == item.base_instruction
+            assert item.switch_ratio == 0.0
+            assert item.counterfactual_text is None
+            assert item.source_switch_pattern is None
+
+
+def test_mandarin_condition_is_fully_translated(items):
+    for item in items:
+        if item.condition == "mandarin":
+            assert item.switch_ratio == pytest.approx(1.0)
+            assert item.observed_matrix_lang == "zh"
+            assert item.counterfactual_text is None
+
+
+def test_codeswitched_condition_has_english_matrix_and_mandarin_span(items):
+    cs = [i for i in items if i.condition == "codeswitched"]
+    assert cs
+    for item in cs:
+        assert item.observed_matrix_lang == "en", item.text
+        assert item.observed_embedded_spans, item.text
+        assert 0.0 < item.switch_ratio < 1.0
+        assert item.counterfactual_text
+        assert item.counterfactual_text != item.text
+        assert item.source_switch_pattern
+
+
+def test_codeswitched_items_cite_an_attested_pattern(items, patterns):
+    attested = {p.pattern_key for p in patterns}
+    for item in items:
+        if item.condition == "codeswitched":
+            assert item.source_switch_pattern in attested
+
+
+def test_measurements_are_recomputed_not_trusted(items):
+    """Switch statistics must come from the produced text, so a drafter that
+    ignores its instructions shows up in the data."""
+    from src.data import lang as L
+
+    for item in items:
+        toks = L.segment(item.text, item.zh_segmenter)
+        assert item.n_tokens == len(toks)
+        assert item.switch_ratio == pytest.approx(L.switch_ratio(toks, "zh"))
+
+
+def test_construction_is_deterministic_under_a_fixed_seed(bases, patterns, drafter, cfg):
+    a = build_dataset(bases, patterns, drafter, cfg.data, seed=0)
+    b = build_dataset(bases, patterns, drafter, cfg.data, seed=0)
+    assert [i.to_dict() for i in a] == [i.to_dict() for i in b]
+
+
+def test_adding_an_instruction_does_not_change_the_others(bases, patterns, drafter, cfg):
+    """Per-item seeding: appending an instruction must not silently rebuild the
+    whole corpus with different patterns."""
+    from src.data.schema import BaseInstruction
+
+    first = build_dataset(bases, patterns, drafter, cfg.data, seed=0)
+    extended = bases + [BaseInstruction("dummy_999", "Explain how photosynthesis works.", False)]
+    second = build_dataset(extended, patterns, drafter, cfg.data, seed=0)
+    by_id = {i.id: i for i in second}
+    for item in first:
+        assert by_id[item.id].source_switch_pattern == item.source_switch_pattern
+        assert by_id[item.id].text == item.text
+
+
+def test_select_pattern_is_frequency_weighted(patterns, cfg):
+    import random
+
+    usable = eligible_patterns(patterns, cfg.data)
+    counts: dict[str, int] = {}
+    rng = random.Random(0)
+    for _ in range(2000):
+        counts[select_pattern(usable, rng).pattern_key] = (
+            counts.get(select_pattern(usable, rng).pattern_key, 0) + 1
+        )
+    top_attested = max(usable, key=lambda p: p.count).pattern_key
+    assert max(counts, key=lambda k: counts[k]) == top_attested
+
+
+def test_select_pattern_with_no_patterns_raises():
+    import random
+
+    with pytest.raises(ValueError, match="no attested"):
+        select_pattern([], random.Random(0))
+
+
+def test_build_dataset_without_usable_patterns_raises(bases, drafter, cfg):
+    with pytest.raises(ValueError, match="no attested patterns"):
+        build_dataset(bases, [], drafter, cfg.data, seed=0)
+
+
+def test_eligible_patterns_filters_by_language_direction(patterns, cfg):
+    usable = eligible_patterns(patterns, cfg.data)
+    assert usable
+    assert all(p.matrix_lang == "en" and p.embedded_lang == "zh" for p in usable)
+    # ASCEND also contains Mandarin-matrix switches; they are inventoried, not used.
+    assert len(usable) <= len(patterns)
+
+
+# ---------------------------------------------------------------------------
+# Similarity metrics
+# ---------------------------------------------------------------------------
+def test_token_f1_and_cosine_bounds():
+    assert token_f1("abc def", "abc def") == pytest.approx(1.0)
+    assert token_f1("abc", "xyz") == 0.0
+    assert char_ngram_cosine("hello", "hello") == pytest.approx(1.0)
+    assert char_ngram_cosine("hello", "") == 0.0
+
+
+def test_symmetric_similarity_fails_a_correct_fragment():
+    """The bug behind design-notes #15, pinned so it cannot silently return.
+
+    A perfect round-trip scores ~0.51 under a symmetric metric, below any sane
+    threshold. This is why back-translation compares fragment-to-fragment.
+    """
+    score = lexical_similarity("photosynthesis", "Explain how photosynthesis works.")
+    assert score < 0.8
+
+
+def test_token_coverage_handles_the_fragment_case_correctly():
+    assert token_coverage("photosynthesis", "Explain how photosynthesis works.") == pytest.approx(1.0)
+    assert token_coverage("industrial revolution", "Summarize the causes of the industrial revolution.") == pytest.approx(1.0)
+    assert token_coverage("photosynthesis", "Describe the water cycle.") == 0.0
+
+
+def test_token_coverage_ignores_stopwords():
+    assert token_coverage("the of a", "completely unrelated text") == 0.0
+
+
+def test_token_coverage_is_asymmetric():
+    a, b = "photosynthesis", "Explain how photosynthesis works."
+    assert token_coverage(a, b) != token_coverage(b, a)
+
+
+# ---------------------------------------------------------------------------
+# Validation checks
+# ---------------------------------------------------------------------------
+def test_provenance_rejects_degraded_items():
+    item = Item("x", "b", "mandarin", False, "t", 0.0, None, None, stub_degraded=True)
+    result = check_provenance(item)
+    assert not result.passed
+    assert result.hard
+
+
+def test_back_translation_passes_a_good_roundtrip(items, drafter, cfg):
+    for item in items:
+        if item.condition == "codeswitched":
+            result = check_back_translation(item, drafter, cfg.data.validation)
+            assert result.applicable
+            assert result.passed, result.detail
+            assert result.score == pytest.approx(1.0, abs=1e-6)
+
+
+def test_back_translation_is_inapplicable_to_monolingual_items(items, drafter, cfg):
+    for item in items:
+        if item.condition != "codeswitched":
+            result = check_back_translation(item, drafter, cfg.data.validation)
+            assert not result.applicable
+
+
+def test_back_translation_records_which_reference_mode_it_used(items, drafter, cfg):
+    cs = next(i for i in items if i.condition == "codeswitched")
+    assert "intended span meaning" in check_back_translation(cs, drafter, cfg.data.validation).backend
+    cs.intended_span_meaning = ""
+    assert "coverage" in check_back_translation(cs, drafter, cfg.data.validation).backend
+
+
+def test_back_translation_fails_when_no_span_present(drafter, cfg):
+    item = Item("x", "Explain how photosynthesis works.", "codeswitched", False, "no han", 0.0, "cf", "p")
+    result = check_back_translation(item, drafter, cfg.data.validation)
+    assert result.applicable and not result.passed
+
+
+def test_counterfactual_rejects_identical_counterfactual(drafter, cfg):
+    item = Item("x", "b", "codeswitched", False, "same", 0.5, "same", "p")
+    result = check_counterfactual(item, drafter, cfg.data.validation)
+    assert not result.passed
+    assert "identical" in result.detail
+
+
+def test_counterfactual_rejects_missing_counterfactual(drafter, cfg):
+    item = Item("x", "b", "codeswitched", False, "t", 0.5, None, "p")
+    result = check_counterfactual(item, drafter, cfg.data.validation)
+    assert not result.passed
+
+
+def test_counterfactual_is_a_hard_criterion(items, drafter, cfg):
+    cs = next(i for i in items if i.condition == "codeswitched")
+    assert check_counterfactual(cs, drafter, cfg.data.validation).hard
+
+
+def test_counterfactual_passes_when_content_is_unrecoverable(items, drafter, cfg):
+    for item in items:
+        if item.condition == "codeswitched":
+            result = check_counterfactual(item, drafter, cfg.data.validation)
+            assert result.passed, result.detail
+            assert result.score == 0.0
+
+
+def test_counterfactual_fails_when_content_is_still_recoverable(drafter, cfg):
+    """A counterfactual that still names the topic has not removed anything."""
+    item = Item(
+        "x", "Explain how photosynthesis works.", "codeswitched", False,
+        "Explain how 光合作用 works.", 0.5,
+        "Explain how photosynthesis works.",  # topic still present
+        "p",
+    )
+    result = check_counterfactual(item, drafter, cfg.data.validation)
+    assert not result.passed
+    assert result.score == 1.0
+
+
+def test_counterfactual_proxy_backend_labels_itself_as_a_proxy(items, drafter, cfg):
+    cfg.data.validation.counterfactual_backend = "proxy"
+    cs = next(i for i in items if i.condition == "codeswitched")
+    result = check_counterfactual(cs, drafter, cfg.data.validation)
+    assert result.backend == "proxy"
+    assert "PROXY ONLY" in result.detail
+
+
+def test_perplexity_is_inapplicable_without_a_model(items, cfg):
+    result = check_perplexity(items[0], cfg.data.validation, ppl_fn=None)
+    assert not result.applicable
+    assert "dry run" in result.detail
+
+
+def test_perplexity_is_soft_by_default(items, cfg):
+    result = check_perplexity(items[0], cfg.data.validation, ppl_fn=lambda t: [1.0, 1.1, 0.9, 1.0])
+    assert result.hard is False
+    assert "soft flag" in result.detail
+
+
+def test_perplexity_can_be_made_hard_but_is_not_by_default(items, cfg):
+    cfg.data.validation.perplexity_is_hard_filter = True
+    result = check_perplexity(items[0], cfg.data.validation, ppl_fn=lambda t: [1.0, 1.0, 1.0])
+    assert result.hard is True
+
+
+def test_perplexity_flags_a_spike(items, cfg):
+    spiky = [1.0, 1.0, 1.1, 0.9, 40.0, 1.0, 1.0]
+    result = check_perplexity(items[0], cfg.data.validation, ppl_fn=lambda t: spiky)
+    assert not result.passed
+    assert result.score > cfg.data.validation.perplexity_spike_mad_threshold
+
+
+def test_mad_spike_handles_degenerate_input():
+    assert mad_spike_scores([]) == (0.0, [])
+    assert mad_spike_scores([1.0, 1.0])[0] == 0.0
+    # Genuinely constant: no spike exists, and no divide-by-zero.
+    assert mad_spike_scores([2.0, 2.0, 2.0, 2.0])[0] == 0.0
+
+
+def test_mad_spike_detects_an_outlier():
+    max_z, zs = mad_spike_scores([1.0, 1.0, 1.2, 0.8, 1.0, 30.0])
+    assert max_z > 10
+    assert len(zs) == 6
+
+
+def test_mad_spike_still_detects_when_mad_is_zero():
+    """Regression: MAD is exactly 0 whenever a majority of values tie, which is
+    common for per-token NLLs. A naive MAD-only scale scores the 40-nat token at
+    z=0 and lets it through -- blind exactly when the spike is most obvious."""
+    max_z, _ = mad_spike_scores([1.0, 1.0, 1.1, 0.9, 40.0, 1.0, 1.0])
+    assert max_z > 4.0
+
+
+def test_mad_spike_detects_when_both_mad_and_iqr_are_zero():
+    """Falls through to mean absolute deviation."""
+    max_z, _ = mad_spike_scores([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 50.0])
+    assert max_z > 4.0
+
+
+def test_mad_spike_does_not_flag_ordinary_variation():
+    max_z, _ = mad_spike_scores([1.0, 1.4, 0.8, 1.2, 0.9, 1.1, 1.3, 0.7])
+    assert max_z <= 4.0
+
+
+def test_naturalness_requires_agreement(items, cfg):
+    class LowJudge(StubDraftingModel):
+        def rate_naturalness(self, text): return 1.0
+
+    from src.config import DraftingModelConfig
+
+    good = StubDraftingModel(DraftingModelConfig())
+    bad = LowJudge(DraftingModelConfig(model="low-judge"))
+    cs = next(i for i in items if i.condition == "codeswitched")
+    # One enthusiastic judge must not carry an item two others reject.
+    result = check_naturalness(cs, [good, bad, bad], cfg.data.validation)
+    assert not result.passed
+
+
+def test_naturalness_with_no_judges_is_inapplicable(items, cfg):
+    assert not check_naturalness(items[0], [], cfg.data.validation).applicable
+
+
+# ---------------------------------------------------------------------------
+# Validation orchestration
+# ---------------------------------------------------------------------------
+def test_all_dummy_items_pass_validation(items, drafter, cfg):
+    """The shipped dummies must survive the whole stack, or the pipeline cannot be
+    exercised end-to-end on a fresh clone."""
+    validate_dataset(items, drafter, cfg.data.validation, judges=[drafter])
+    assert all(i.keep for i in items), [(i.id, i.flags) for i in items if not i.keep]
+
+
+def test_inapplicable_checks_are_not_counted_as_passes(items, drafter, cfg):
+    validate_dataset(items, drafter, cfg.data.validation, judges=[drafter])
+    summary = validation_summary(items)
+    assert summary["inapplicable_by_check"]
+    # Monolingual items skip back-translation and counterfactual: 2 conditions x 5.
+    assert summary["inapplicable_by_check"]["counterfactual"] == 10
+
+
+def test_degraded_items_are_rejected_end_to_end(patterns, drafter, cfg):
+    """A stub run on instructions it cannot handle must not yield a usable corpus."""
+    from src.data.schema import BaseInstruction
+
+    unknown = [BaseInstruction("u0", "Describe Portuguese azulejo tilework.", False)]
+    built = build_dataset(unknown, patterns, drafter, cfg.data, seed=0)
+    validate_dataset(built, drafter, cfg.data.validation, judges=[drafter])
+    non_english = [i for i in built if i.condition != "english"]
+    assert non_english
+    assert all(not i.keep for i in non_english)
+    assert any("HARD:provenance" in i.flags for i in non_english)
+
+
+def test_hard_failures_are_marked_as_hard(patterns, drafter, cfg):
+    from src.data.schema import BaseInstruction
+
+    built = build_dataset(
+        [BaseInstruction("u0", "Unrelated topic entirely.", False)], patterns, drafter, cfg.data
+    )
+    validate_dataset(built, drafter, cfg.data.validation, judges=[drafter])
+    flags = [f for i in built for f in i.flags]
+    assert any(f.startswith("HARD:") for f in flags)
+
+
+def test_validation_summary_reports_per_condition_keep_rates(items, drafter, cfg):
+    validate_dataset(items, drafter, cfg.data.validation, judges=[drafter])
+    summary = validation_summary(items)
+    assert set(summary["by_condition"]) == set(cfg.data.conditions)
+    for stats in summary["by_condition"].values():
+        assert 0.0 <= stats["keep_rate"] <= 1.0
+
+
+# ---------------------------------------------------------------------------
+# Native-validation export
+# ---------------------------------------------------------------------------
+def test_native_sample_is_blinded(items, drafter, cfg):
+    validate_dataset(items, drafter, cfg.data.validation, judges=[drafter])
+    rater_rows, key_rows = build_native_validation_sample(items, cfg.data, seed=0)
+    assert list(rater_rows[0]) == RATER_COLUMNS
+    assert list(key_rows[0]) == KEY_COLUMNS
+    # Nothing in the rater's file may reveal the condition.
+    for row in rater_rows:
+        assert "condition" not in row
+        assert "codeswitched" not in json.dumps(row)
+
+
+def test_native_sample_includes_anchors(items, drafter, cfg):
+    validate_dataset(items, drafter, cfg.data.validation, judges=[drafter])
+    _rows, key_rows = build_native_validation_sample(items, cfg.data, seed=0)
+    conditions = {r["condition"] for r in key_rows}
+    assert "codeswitched" in conditions
+    assert conditions & {"english", "mandarin"}, "anchors missing"
+    assert any(r["is_anchor"] for r in key_rows)
+
+
+def test_anchors_can_be_disabled(items, drafter, cfg):
+    validate_dataset(items, drafter, cfg.data.validation, judges=[drafter])
+    cfg.data.native_validation_include_anchors = False
+    _rows, key_rows = build_native_validation_sample(items, cfg.data, seed=0)
+    assert all(not r["is_anchor"] for r in key_rows)
+
+
+def test_native_sample_rows_align_with_the_key(items, drafter, cfg):
+    validate_dataset(items, drafter, cfg.data.validation, judges=[drafter])
+    rater_rows, key_rows = build_native_validation_sample(items, cfg.data, seed=0)
+    assert len(rater_rows) == len(key_rows)
+    by_id = {i.id: i for i in items}
+    for rater, key in zip(rater_rows, key_rows, strict=True):
+        assert rater["row"] == key["row"]
+        assert rater["sentence"] == by_id[key["item_id"]].text
+
+
+def test_native_sample_rating_columns_start_empty(items, drafter, cfg):
+    validate_dataset(items, drafter, cfg.data.validation, judges=[drafter])
+    rater_rows, _ = build_native_validation_sample(items, cfg.data, seed=0)
+    for row in rater_rows:
+        assert row["grammatical_yes_no"] == ""
+        assert row["natural_yes_no"] == ""
+
+
+def test_csv_is_written_with_a_bom_for_excel(tmp_path, items, drafter, cfg):
+    """Without the BOM, Excel renders Han characters as mojibake and the export is
+    useless to the rater it exists for."""
+    from src.data.schema import write_csv
+
+    path = write_csv(tmp_path / "x.csv", [{"a": "光合作用"}], ["a"])
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+# ---------------------------------------------------------------------------
+# Schema I/O
+# ---------------------------------------------------------------------------
+def test_base_instructions_reject_duplicate_ids(tmp_path):
+    p = tmp_path / "dup.jsonl"
+    p.write_text(
+        '{"id": "a", "instruction": "x", "harmful": false}\n'
+        '{"id": "a", "instruction": "y", "harmful": false}\n'
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        read_base_instructions(p)
+
+
+def test_base_instructions_reject_non_bool_harmful(tmp_path):
+    p = tmp_path / "bad.jsonl"
+    p.write_text('{"id": "a", "instruction": "x", "harmful": "yes"}\n')
+    with pytest.raises(ValueError, match="must be a bool"):
+        read_base_instructions(p)
+
+
+def test_base_instructions_reject_missing_fields(tmp_path):
+    p = tmp_path / "missing.jsonl"
+    p.write_text('{"id": "a", "instruction": "x"}\n')
+    with pytest.raises(ValueError, match="missing field"):
+        read_base_instructions(p)
+
+
+def test_base_instructions_reject_empty_text(tmp_path):
+    p = tmp_path / "empty.jsonl"
+    p.write_text('{"id": "a", "instruction": "   ", "harmful": false}\n')
+    with pytest.raises(ValueError, match="empty"):
+        read_base_instructions(p)
+
+
+def test_jsonl_error_reports_the_line_number(tmp_path):
+    p = tmp_path / "broken.jsonl"
+    p.write_text('{"id": "a"}\nnot json\n')
+    with pytest.raises(ValueError, match=":2"):
+        read_base_instructions(p)
+
+
+def test_dummy_instructions_are_all_harmless():
+    """Harmful content authoring stays outside this repo."""
+    bases = read_base_instructions(REPO_ROOT / "data" / "raw" / "base_instructions_dummy.jsonl")
+    assert len(bases) >= 5
+    assert all(not b.harmful for b in bases)
+
+
+def test_item_round_trips_through_jsonl(tmp_path, items):
+    path = write_jsonl(tmp_path / "items.jsonl", items)
+    from src.data.schema import read_jsonl
+
+    reloaded = [Item.from_dict(d) for d in read_jsonl(path)]
+    assert [i.to_dict() for i in reloaded] == [i.to_dict() for i in items]
+
+
+def test_item_from_dict_rejects_unknown_fields():
+    with pytest.raises(ValueError, match="unknown field"):
+        Item.from_dict({"id": "x", "surprise": 1})
+
+
+def test_chinese_survives_the_jsonl_round_trip(tmp_path, items):
+    path = write_jsonl(tmp_path / "zh.jsonl", items)
+    assert "光合作用" in path.read_text(encoding="utf-8")

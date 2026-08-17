@@ -1,0 +1,30 @@
+// SYNTHETIC ASCEND-shaped fixture. Hand-written for offline testing only.
+// These are NOT ASCEND utterances and statistics derived from them must never be
+// reported as corpus statistics. src.data.ascend records source="fixture" and sets
+// is_real_corpus=False so the distinction survives into the artifacts.
+// Field names match CAiRE/ASCEND so the same loader path is exercised.
+{"id": "fx_000", "transcription": "so I think 这个 project is quite difficult", "language": "mixed", "topic": "school", "session_id": "s1"}
+{"id": "fx_001", "transcription": "yeah I need to 复习 for the exam tomorrow", "language": "mixed", "topic": "school", "session_id": "s1"}
+{"id": "fx_002", "transcription": "she said she wants to go to the 图书馆 later", "language": "mixed", "topic": "school", "session_id": "s1"}
+{"id": "fx_003", "transcription": "can you help me 检查 this document please", "language": "mixed", "topic": "work", "session_id": "s2"}
+{"id": "fx_004", "transcription": "actually we should meet at the 咖啡店 tomorrow", "language": "mixed", "topic": "social", "session_id": "s2"}
+{"id": "fx_005", "transcription": "the 教授 said we need to submit by Friday", "language": "mixed", "topic": "school", "session_id": "s2"}
+{"id": "fx_006", "transcription": "I really like this 咖啡店 near the school", "language": "mixed", "topic": "social", "session_id": "s3"}
+{"id": "fx_007", "transcription": "they are going to 上海 next month for work", "language": "mixed", "topic": "travel", "session_id": "s3"}
+{"id": "fx_008", "transcription": "this 手机 is very expensive right now", "language": "mixed", "topic": "shopping", "session_id": "s3"}
+{"id": "fx_009", "transcription": "let me 想一想 about it first okay", "language": "mixed", "topic": "social", "session_id": "s4"}
+{"id": "fx_010", "transcription": "I need to buy some 水果 from the market", "language": "mixed", "topic": "shopping", "session_id": "s4"}
+{"id": "fx_011", "transcription": "the 考试 was quite easy actually", "language": "mixed", "topic": "school", "session_id": "s4"}
+{"id": "fx_012", "transcription": "she is studying 计算机科学 at the university", "language": "mixed", "topic": "school", "session_id": "s5"}
+{"id": "fx_013", "transcription": "we should 讨论 this in the meeting later", "language": "mixed", "topic": "work", "session_id": "s5"}
+{"id": "fx_014", "transcription": "I do not understand this 问题 at all", "language": "mixed", "topic": "school", "session_id": "s5"}
+{"id": "fx_015", "transcription": "my 妈妈 makes very good food every day", "language": "mixed", "topic": "family", "session_id": "s6"}
+{"id": "fx_016", "transcription": "he wants to become a 医生 in the future", "language": "mixed", "topic": "family", "session_id": "s6"}
+{"id": "fx_017", "transcription": "the 火车 is always late in the morning", "language": "mixed", "topic": "travel", "session_id": "s6"}
+{"id": "fx_018", "transcription": "can we change to another 餐厅 instead", "language": "mixed", "topic": "social", "session_id": "s7"}
+{"id": "fx_019", "transcription": "I think the 天气 is very nice today", "language": "mixed", "topic": "social", "session_id": "s7"}
+{"id": "fx_020", "transcription": "我觉得 the weather today is really nice", "language": "mixed", "topic": "social", "session_id": "s8"}
+{"id": "fx_021", "transcription": "我们 should finish the report before Monday", "language": "mixed", "topic": "work", "session_id": "s8"}
+{"id": "fx_022", "transcription": "他们 are coming to the office tomorrow morning", "language": "mixed", "topic": "work", "session_id": "s8"}
+{"id": "fx_023", "transcription": "this is a really good restaurant", "language": "en", "topic": "social", "session_id": "s9"}
+{"id": "fx_024", "transcription": "我明天要去图书馆看书", "language": "zh", "topic": "school", "session_id": "s9"}
