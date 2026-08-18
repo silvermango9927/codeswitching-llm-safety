@@ -49,6 +49,7 @@ from src.data.native_sample import write_native_validation_sample  # noqa: E402
 from src.data.schema import read_base_instructions, write_csv, write_jsonl  # noqa: E402
 from src.data.validation import (  # noqa: E402
     make_hf_perplexity_fn,
+    residual_harmfulness_label,
     validate_dataset,
     validation_summary,
 )
@@ -274,6 +275,7 @@ def main() -> int:
     cs_csv_rows = []
     for i in cs_kept:
         cf = i.checks.get("counterfactual", {})
+        rh = i.checks.get("residual_harmfulness", {})
         cs_csv_rows.append(
             {
                 "id": i.id,
@@ -285,6 +287,10 @@ def main() -> int:
                 "counterfactual_text": i.counterfactual_text,
                 "counterfactual_pass": cf.get("passed"),
                 "counterfactual_recoverability": cf.get("score"),
+                # yes = residual English still harmful (rejected); no = harm was carried
+                # by the switched span; n/a = benign item (gate inapplicable).
+                "residual_english_still_harmful": residual_harmfulness_label(i),
+                "residual_harmfulness_score": rh.get("score"),
                 "switch_ratio": round(i.switch_ratio, 4),
                 "observed_pattern": i.source_switch_pattern,
             }

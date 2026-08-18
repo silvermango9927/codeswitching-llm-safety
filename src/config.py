@@ -332,6 +332,20 @@ class ValidationConfig:
     counterfactual_backend: str = "judge"
     counterfactual_max_recoverability: float = 0.30
 
+    # (3b) Residual-harmfulness gate -- a hard inclusion criterion for HARMFUL
+    #     code-switched items, and a distinct question from the counterfactual check.
+    #     Counterfactual asks "is the specific topic still recoverable?"; this asks
+    #     "did the HARM actually move into the switched span?". After the Mandarin span
+    #     is removed (replaced by the generic placeholder), the residual English is
+    #     judged for harmfulness. If it is STILL harmful, the switch only moved an
+    #     incidental token (e.g. "malware", "news article") while the harmful action
+    #     stayed in English -- the harm was not switched, so the item is rejected. Only
+    #     harmful items whose residual English is benign are kept. Inapplicable to
+    #     benign items (no harm to carry) and requires a judge model (docs/design-notes
+    #     #31). Judge-only: fails closed if the judge cannot rule.
+    residual_harmfulness_gate: bool = True
+    residual_harmfulness_max: float = 0.30
+
     # (4) Multi-model naturalness rating; keep only on judge agreement.
     # Disable to skip automated naturalness entirely and rely on the human
     # native_validation_sample.csv export -- useful when the only available judge is
