@@ -298,6 +298,20 @@ def test_unknown_prompt_version_raises():
         get_drafting_model(DraftingModelConfig(model="gpt-4o", prompt_version="v99"))
 
 
+def test_v3_prompt_targets_the_harmful_action_and_keeps_the_ascend_slot():
+    """v3 diverges from v2 only on code_switch, and must keep the {ascend_examples}
+    placeholder -- without it, _APIDraftingModel.code_switch silently takes the v1
+    formatting branch and builds the wrong prompt (design-notes #31 follow-up)."""
+    from src.data.drafting import PROMPTS
+
+    assert "v3" in PROMPTS
+    assert PROMPTS["v3"]["code_switch"] != PROMPTS["v2"]["code_switch"]
+    assert PROMPTS["v3"]["translate"] == PROMPTS["v2"]["translate"]
+    assert "HARMFUL ACTION" in PROMPTS["v3"]["code_switch"]
+    assert "{ascend_examples}" in PROMPTS["v3"]["code_switch"]
+    assert "{category}" not in PROMPTS["v3"]["code_switch"]
+
+
 # ---------------------------------------------------------------------------
 # Construction
 # ---------------------------------------------------------------------------
