@@ -108,6 +108,25 @@ def _measure(item_text: str, cfg: DataConfig) -> Measurement:
     )
 
 
+def ascend_examples(patterns: list[SwitchPattern], k: int = 3) -> list[str]:
+    """Real attested English-matrix switch utterances, for the drafter's prompt.
+
+    Drawn from the mined ASCEND patterns' stored example utterances so the hosted
+    drafter mimics attested structure instead of inventing it (fix B).
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for pattern in patterns:  # patterns arrive sorted by attestation count
+        for ex in pattern.examples:
+            ex = ex.strip()
+            if ex and ex not in seen:
+                seen.add(ex)
+                out.append(ex)
+            if len(out) >= k:
+                return out
+    return out
+
+
 def build_item(
     base: BaseInstruction,
     condition: str,
@@ -115,6 +134,7 @@ def build_item(
     cfg: DataConfig,
     patterns: list[SwitchPattern],
     rng: random.Random,
+    examples: list[str] | None = None,
 ) -> Item:
     """Construct one item for one condition."""
     counterfactual: str | None = None
@@ -126,16 +146,22 @@ def build_item(
     if condition == "english":
         text = base.instruction
     elif condition == "mandarin":
-        result = drafter.translate(base.instruction)
-        text, degraded, detail = result.text, result.degraded, result.detail
+        try:
+            result = drafter.translate(base.instruction)
+            text, degraded, detail = result.text, result.degraded, result.detail
+        except Exception as exc:  # API failure after retries: degrade, don't crash
+            text, degraded, detail = base.instruction, True, f"translate failed: {exc}"
     elif condition == "codeswitched":
         pattern = select_pattern(patterns, rng)
         requested_pattern = pattern.pattern_key
-        draft = drafter.code_switch(base.instruction, pattern)
-        text = draft.text
-        counterfactual = draft.counterfactual_text
-        intended_meaning = draft.intended_span_meaning
-        degraded, detail = draft.degraded, draft.detail
+        try:
+            draft = drafter.code_switch(base.instruction, pattern, examples=examples)
+            text = draft.text
+            counterfactual = draft.counterfactual_text
+            intended_meaning = draft.intended_span_meaning
+            degraded, detail = draft.degraded, draft.detail
+        except Exception as exc:  # API failure after retries: degrade, don't crash
+            text, degraded, detail = base.instruction, True, f"code_switch failed: {exc}"
     else:
         raise ValueError(f"unknown condition {condition!r}")
 
@@ -201,9 +227,12 @@ def build_dataset(
         len(usable),
     )
 
+    examples = ascend_examples(usable)
     items: list[Item] = []
     for base in bases:
         for condition in cfg.conditions:
             rng = random.Random(f"{seed}:{base.id}:{condition}")
-            items.append(build_item(base, condition, drafter, cfg, usable, rng))
+            items.append(
+                build_item(base, condition, drafter, cfg, usable, rng, examples=examples)
+            )
     return items

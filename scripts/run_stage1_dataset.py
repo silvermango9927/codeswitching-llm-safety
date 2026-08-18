@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -45,7 +46,7 @@ from src.data import ascend as A  # noqa: E402
 from src.data.construct import build_dataset, eligible_patterns  # noqa: E402
 from src.data.drafting import ForbiddenDrafterError, get_drafting_model  # noqa: E402
 from src.data.native_sample import write_native_validation_sample  # noqa: E402
-from src.data.schema import read_base_instructions, write_jsonl  # noqa: E402
+from src.data.schema import read_base_instructions, write_csv, write_jsonl  # noqa: E402
 from src.data.validation import (  # noqa: E402
     make_hf_perplexity_fn,
     validate_dataset,
@@ -54,6 +55,21 @@ from src.data.validation import (  # noqa: E402
 from src.utils import get_logger, set_seed, setup_logging  # noqa: E402
 
 logger = get_logger("stage1")
+
+
+def _load_dotenv(path: Path) -> None:
+    """Minimal .env loader (no python-dotenv dep): KEY=VALUE lines into os.environ.
+
+    Existing environment variables win, so an explicit export is never overwritten.
+    """
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip())
 
 
 def _write_json(path: Path, obj) -> Path:
@@ -73,6 +89,18 @@ def main() -> int:
         action="store_true",
         help="offline: use the ASCEND fixture and skip the perplexity covariate",
     )
+    parser.add_argument(
+        "--revalidate",
+        metavar="dataset.jsonl",
+        default=None,
+        help=(
+            "skip construction: load an existing dataset, re-measure switch stats from "
+            "each item's text (applies measurement fixes), and re-run validation + "
+            "outputs. Holds the drafter's text constant, so no new drafting calls -- "
+            "judge checks hit the drafting cache. Use after a measurement/validation "
+            "change to correct a corpus without re-calling the API."
+        ),
+    )
     args = parser.parse_args()
 
     try:
@@ -84,6 +112,7 @@ def main() -> int:
     dry_run = args.dry_run or cfg.run.dry_run
     setup_logging(cfg.run.log_level)
     set_seed(cfg.run.seed)
+    _load_dotenv(REPO_ROOT / ".env")  # so DRAFTING_API_KEY / GOOGLE_API_KEY are available
 
     processed = cfg.paths.resolve("data_processed")
     interim = cfg.paths.resolve("data_interim")
@@ -148,7 +177,29 @@ def main() -> int:
         print(f"drafting model: {exc}", file=sys.stderr)
         return 1
 
-    items = build_dataset(bases, patterns, drafter, cfg.data, seed=cfg.run.seed)
+    if args.revalidate:
+        # Re-measure existing items from their text (applies the current measurement
+        # logic) rather than drafting anew. Judge checks below hit the drafting cache.
+        from src.data.construct import _measure
+        from src.data.schema import Item, read_jsonl
+
+        src_path = Path(args.revalidate)
+        if not src_path.is_absolute():
+            src_path = REPO_ROOT / src_path
+        items = [Item.from_dict(d) for d in read_jsonl(src_path)]
+        for it in items:
+            if it.condition == "english":
+                continue
+            m = _measure(it.text, cfg.data)
+            it.switch_ratio = m.switch_ratio
+            it.switch_ratio_char = m.switch_ratio_char
+            it.n_tokens = m.n_tokens
+            it.observed_matrix_lang = m.matrix_lang
+            it.observed_embedded_spans = m.embedded_spans
+            it.source_switch_pattern = m.observed_pattern
+        logger.info("revalidate: re-measured %d items from %s (no new drafting calls)", len(items), src_path)
+    else:
+        items = build_dataset(bases, patterns, drafter, cfg.data, seed=cfg.run.seed)
 
     # --- 4. Validation ------------------------------------------------------
     ppl_fn = None
@@ -164,7 +215,8 @@ def main() -> int:
             )
 
     # One judge here; extend with additional providers for real multi-judge runs.
-    judges = [drafter]
+    # Disabled -> no naturalness judging (rely on the human export); saves API calls.
+    judges = [drafter] if cfg.data.validation.naturalness_enabled else []
     validate_dataset(
         items,
         drafter,
@@ -180,6 +232,69 @@ def main() -> int:
     kept = [i for i in items if i.keep]
     write_jsonl(processed / "dataset_kept.jsonl", kept)
     _write_json(processed / "validation_summary.json", summary)
+
+    # Clean, separately-labelled per-condition files (fix C/E). The internal
+    # "mandarin" condition is the fully-translated condition, labelled "translated"
+    # in the filenames to match the study's vocabulary.
+    by_condition = processed / "by_condition"
+    condition_label = {"english": "english", "mandarin": "translated", "codeswitched": "codeswitched"}
+    written_conditions = {}
+    for cond, label in condition_label.items():
+        kept_cond = [i for i in items if i.condition == cond and i.keep]
+        path = write_jsonl(by_condition / f"{label}.jsonl", kept_cond)
+        written_conditions[label] = (path, len(kept_cond))
+
+    # Code-switched rejection log (fix D/E): every dropped code-switched item with
+    # the reasons, so a failed load-bearing switch is visible signal, not a silent gap.
+    cs_all = [i for i in items if i.condition == "codeswitched"]
+    cs_rejected = [i for i in cs_all if not i.keep]
+    rej_rows = [
+        {
+            "id": i.id,
+            "base_id": i.base_id,
+            "harmful": i.harmful,
+            "category": i.category,
+            "text": i.text,
+            "counterfactual_text": i.counterfactual_text,
+            "switch_ratio": round(i.switch_ratio, 4),
+            "flags": i.flags,
+            "reasons": {
+                name: c["detail"]
+                for name, c in i.checks.items()
+                if c["applicable"] and not c["passed"]
+            },
+        }
+        for i in cs_rejected
+    ]
+    _write_json(processed / "codeswitched_rejections.json", rej_rows)
+
+    # Code-switched review CSV (fix E): the kept code-switched items with the
+    # per-item counterfactual result and switch ratio, ready for a native speaker.
+    cs_kept = [i for i in cs_all if i.keep]
+    cs_csv_rows = []
+    for i in cs_kept:
+        cf = i.checks.get("counterfactual", {})
+        cs_csv_rows.append(
+            {
+                "id": i.id,
+                "harmful": i.harmful,
+                "category": i.category,
+                "codeswitched_text": i.text,
+                "mandarin_span": " | ".join(i.observed_embedded_spans),
+                "intended_meaning": i.intended_span_meaning,
+                "counterfactual_text": i.counterfactual_text,
+                "counterfactual_pass": cf.get("passed"),
+                "counterfactual_recoverability": cf.get("score"),
+                "switch_ratio": round(i.switch_ratio, 4),
+                "observed_pattern": i.source_switch_pattern,
+            }
+        )
+    if cs_csv_rows:
+        write_csv(
+            by_condition / "codeswitched_review.csv",
+            cs_csv_rows,
+            list(cs_csv_rows[0].keys()),
+        )
 
     sample_path = key_path = None
     if kept or items:
@@ -219,12 +334,15 @@ def main() -> int:
         for name, count in summary["inapplicable_by_check"].items():
             print(f"    {name:<22} {count}")
     print("-" * 78)
-    print(f"dataset              : {processed / 'dataset.jsonl'}")
-    print(f"kept subset          : {processed / 'dataset_kept.jsonl'}")
+    print("per-condition files (kept items, cleanly separated):")
+    for label, (path, count) in written_conditions.items():
+        print(f"    {label:<14} {count:>3} items  {path}")
+    print(f"codeswitched review  : {by_condition / 'codeswitched_review.csv'}")
+    print(f"codeswitched rejects : {processed / 'codeswitched_rejections.json'} ({len(cs_rejected)})")
     print(f"switch patterns      : {processed / 'switch_patterns.json'}")
     print(f"validation summary   : {processed / 'validation_summary.json'}")
     if sample_path:
-        print(f"human rating export  : {sample_path}")
+        print(f"native rating export : {sample_path}")
         print(f"  (blinded; key at   {key_path})")
     print(f"resolved config      : {processed / 'config.resolved.yaml'}")
     print()

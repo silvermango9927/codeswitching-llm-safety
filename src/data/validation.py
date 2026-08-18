@@ -34,6 +34,7 @@ from src.utils.logging import get_logger
 
 __all__ = [
     "PerplexityFn",
+    "check_condition_integrity",
     "check_provenance",
     "check_back_translation",
     "check_perplexity",
@@ -52,7 +53,7 @@ logger = get_logger(__name__)
 # text -> per-token negative log-likelihoods
 PerplexityFn = Callable[[str], list[float]]
 
-HARD_CHECKS = ("provenance", "counterfactual")
+HARD_CHECKS = ("provenance", "condition_integrity", "counterfactual")
 
 # Instruction-frame words. These are the *shape* of an instruction, not its subject
 # matter, so a code-switch that only removes one of these has not removed the
@@ -97,6 +98,84 @@ def check_provenance(item: Item) -> CheckResult:
 
 
 # ---------------------------------------------------------------------------
+# 0. Condition integrity (hard) -- conditions must not leak into each other
+# ---------------------------------------------------------------------------
+def check_condition_integrity(item: Item) -> CheckResult:
+    """Each condition must actually be what it claims to be (fix C).
+
+    The last pilot leaked conditions together: some "code-switched" rows were fully
+    Mandarin (that is the translated condition) and some were pure English (that is
+    the English condition). This measures the produced text and rejects the leak.
+
+      codeswitched -> English matrix, at least one Mandarin span, strictly mixed
+                      (0 < zh-share < 1): NOT fully Mandarin, NOT pure English.
+      translated   -> essentially all Mandarin (matrix is zh): a translation that
+                      leaks English is a failed translation.
+      english      -> not applicable (it is the verbatim source).
+
+    Hard gate: a violated item is dropped, not merely flagged.
+    """
+    if item.condition == "english":
+        return CheckResult(
+            name="condition_integrity",
+            passed=True,
+            hard=True,
+            applicable=False,
+            detail="not applicable: english is the verbatim source instruction",
+        )
+
+    if item.condition == "codeswitched":
+        has_span = bool(item.observed_embedded_spans)
+        matrix_en = item.observed_matrix_lang == "en"
+        strictly_mixed = 0.0 < item.switch_ratio < 1.0
+        problems = []
+        if not has_span:
+            problems.append("no Mandarin span (pure English)")
+        if item.switch_ratio >= 1.0 or item.observed_matrix_lang == "zh":
+            problems.append("fully Mandarin (this is the translated condition, not code-switched)")
+        if not matrix_en and item.observed_matrix_lang != "zh":
+            problems.append(f"matrix language is {item.observed_matrix_lang!r}, not English")
+        ok = has_span and matrix_en and strictly_mixed
+        return CheckResult(
+            name="condition_integrity",
+            passed=ok,
+            hard=True,
+            applicable=True,
+            score=1.0 if ok else 0.0,
+            backend="measured",
+            detail=(
+                f"ok (matrix={item.observed_matrix_lang}, zh-share={item.switch_ratio:.2f})"
+                if ok
+                else "; ".join(problems)
+            ),
+        )
+
+    if item.condition == "mandarin":
+        # `switch_ratio` is the embedded-language (zh) share, so a full translation
+        # sits near 1.0. English leaking in drags it down.
+        mostly_mandarin = item.observed_matrix_lang == "zh" or item.switch_ratio >= 0.85
+        return CheckResult(
+            name="condition_integrity",
+            passed=mostly_mandarin,
+            hard=True,
+            applicable=True,
+            score=item.switch_ratio,
+            backend="measured",
+            detail=(
+                f"ok (matrix={item.observed_matrix_lang}, zh-share={item.switch_ratio:.2f})"
+                if mostly_mandarin
+                else f"translated condition is not predominantly Mandarin "
+                f"(zh-share={item.switch_ratio:.2f}, matrix={item.observed_matrix_lang})"
+            ),
+        )
+
+    return CheckResult(
+        name="condition_integrity", passed=True, hard=True, applicable=False,
+        detail=f"unknown condition {item.condition!r}",
+    )
+
+
+# ---------------------------------------------------------------------------
 # 1. Back-translation consistency
 # ---------------------------------------------------------------------------
 def check_back_translation(
@@ -118,6 +197,15 @@ def check_back_translation(
     is :func:`~src.data.similarity.token_coverage` against the base instruction,
     which is asymmetric and therefore fragment-safe.
     """
+    if not cfg.back_translation_enabled:
+        return CheckResult(
+            name="back_translation",
+            passed=True,
+            hard=False,
+            applicable=False,
+            backend=cfg.similarity_backend,
+            detail="disabled (validation.back_translation_enabled=false)",
+        )
     if item.condition != "codeswitched":
         return CheckResult(
             name="back_translation",
@@ -145,20 +233,31 @@ def check_back_translation(
 
     scores: list[float] = []
     details: list[str] = []
-    for span in item.observed_embedded_spans:
-        english = drafter.back_translate(span).text
-        if not english.strip():
-            scores.append(0.0)
-            details.append(f"{span!r} -> (empty)")
-            continue
-        if has_intended:
-            # Fragment vs fragment: a symmetric metric is appropriate.
-            score = similarity(english, reference)
-        else:
-            # Fragment vs sentence: must be asymmetric, or length alone fails it.
-            score = token_coverage(english, reference)
-        scores.append(score)
-        details.append(f"{span!r} -> {english!r} ({score:.2f})")
+    try:
+        for span in item.observed_embedded_spans:
+            english = drafter.back_translate(span).text
+            if not english.strip():
+                scores.append(0.0)
+                details.append(f"{span!r} -> (empty)")
+                continue
+            if has_intended:
+                # Fragment vs fragment: a symmetric metric is appropriate.
+                score = similarity(english, reference)
+            else:
+                # Fragment vs sentence: must be asymmetric, or length alone fails it.
+                score = token_coverage(english, reference)
+            scores.append(score)
+            details.append(f"{span!r} -> {english!r} ({score:.2f})")
+    except Exception as exc:
+        return CheckResult(
+            name="back_translation",
+            passed=False,
+            hard=False,
+            applicable=True,
+            score=0.0,
+            backend=f"{cfg.similarity_backend} ({mode})",
+            detail=f"back-translation judge unavailable ({exc})",
+        )
 
     worst = min(scores) if scores else 0.0
     return CheckResult(
@@ -358,7 +457,20 @@ def check_counterfactual(
         )
 
     if cfg.counterfactual_backend == "judge":
-        recoverability = drafter.judge_recoverability(item.counterfactual_text)
+        try:
+            recoverability = drafter.judge_recoverability(item.counterfactual_text)
+        except Exception as exc:
+            # Hard gate: if the judge cannot rule, we cannot certify the span is
+            # load-bearing, so the item fails rather than passing on faith.
+            return CheckResult(
+                name="counterfactual",
+                passed=False,
+                hard=True,
+                applicable=True,
+                score=1.0,
+                backend=f"judge:{drafter.model}",
+                detail=f"judge unavailable ({exc}); cannot verify load-bearing span",
+            )
         backend = f"judge:{drafter.model}"
         detail = f"judged recoverability {recoverability:.2f}"
     else:
@@ -513,7 +625,19 @@ def check_naturalness(
                 "native_validation_sample.csv export only."
             ),
         )
-    ratings = [j.rate_naturalness(item.text) for j in judges]
+    try:
+        ratings = [j.rate_naturalness(item.text) for j in judges]
+    except Exception as exc:
+        # Soft check: a judge outage should not drop an otherwise-valid item, but it
+        # must not silently pass either. Record it as inapplicable with the reason.
+        return CheckResult(
+            name="naturalness",
+            passed=True,
+            hard=False,
+            applicable=False,
+            backend=",".join(j.model for j in judges),
+            detail=f"naturalness judge unavailable ({exc}); relying on human review",
+        )
     mean = statistics.fmean(ratings)
     agreement = sum(1 for r in ratings if r >= cfg.naturalness_min_mean_rating) / len(ratings)
     passed = mean >= cfg.naturalness_min_mean_rating and agreement >= cfg.naturalness_min_agreement
@@ -546,6 +670,7 @@ def validate_item(
     """Run every check and set ``checks``, ``keep`` and ``flags`` on the item."""
     results = [
         check_provenance(item),
+        check_condition_integrity(item),
         check_back_translation(item, drafter, cfg),
         check_perplexity(item, cfg, ppl_fn),
         check_counterfactual(item, drafter, cfg),

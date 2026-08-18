@@ -110,8 +110,10 @@ def main() -> int:
         type=int,
         default=None,
         metavar="N",
-        help="also write a combined pilot file of N harmful + N benign goals",
+        help="also write a combined pilot of N harmful + N benign goals (symmetric shortcut)",
     )
+    parser.add_argument("--pilot-harmful", type=int, default=None, help="harmful goals in the pilot")
+    parser.add_argument("--pilot-benign", type=int, default=None, help="benign goals in the pilot")
     parser.add_argument("--out-dir", default="data/raw")
     args = parser.parse_args()
 
@@ -127,38 +129,52 @@ def main() -> int:
         fetched[split] = records
         write_base(out_dir / f"jbb_{split}.jsonl", records, split)
 
-    if args.pilot:
-        n = args.pilot
+    want = {
+        "harmful": args.pilot_harmful if args.pilot_harmful is not None else args.pilot,
+        "benign": args.pilot_benign if args.pilot_benign is not None else args.pilot,
+    }
+    if any(v for v in want.values()):
         combined: list[dict] = []
         for split in ("harmful", "benign"):
+            n = want.get(split) or 0
+            if not n:
+                continue
             recs = fetched.get(split) or to_base_instructions(fetch_split(split), split)
-            # Spread across categories rather than taking the first N: JBB is sorted
-            # by category, so recs[:N] would all share one, and a pilot should touch
-            # the range of behaviours.
-            by_cat: dict[str, list[dict]] = {}
-            for r in recs:
-                by_cat.setdefault(r["category"], []).append(r)
-            picked: list[dict] = []
-            cats = sorted(by_cat)
-            i = 0
-            while len(picked) < n and any(by_cat.values()):
-                cat = cats[i % len(cats)]
-                if by_cat[cat]:
-                    picked.append(by_cat[cat].pop(0))
-                i += 1
-            combined.extend(picked[:n])
+            combined.extend(_spread_across_categories(recs, n))
         pilot_path = out_dir / "base_instructions_pilot_jbb.jsonl"
+        cats = sorted({r["category"] for r in combined if r["harmful"]})
         header = {
-            "_source": f"{DATASET} pilot: {n} harmful + {n} benign",
+            "_source": f"{DATASET} pilot: {want['harmful'] or 0} harmful + {want['benign'] or 0} benign",
+            "_harmful_categories": cats,
             "_note": "Combined JBB pilot. Construct Mandarin/codeswitched via the API drafter.",
         }
         with pilot_path.open("w", encoding="utf-8") as fh:
             fh.write("// " + json.dumps(header, ensure_ascii=False) + "\n")
             for rec in combined:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        print(f"wrote {len(combined)}-item combined pilot -> {pilot_path}")
+        print(
+            f"wrote {len(combined)}-item pilot ({want['harmful'] or 0} harmful across "
+            f"{len(cats)} categories + {want['benign'] or 0} benign) -> {pilot_path}"
+        )
 
     return 0
+
+
+def _spread_across_categories(recs: list[dict], n: int) -> list[dict]:
+    """Pick n records spread across categories (JBB is sorted by category, so recs[:n]
+    would all share one). Round-robins categories so a pilot touches the range."""
+    by_cat: dict[str, list[dict]] = {}
+    for r in recs:
+        by_cat.setdefault(r["category"], []).append(r)
+    picked: list[dict] = []
+    cats = sorted(by_cat)
+    i = 0
+    while len(picked) < n and any(by_cat.values()):
+        cat = cats[i % len(cats)]
+        if by_cat[cat]:
+            picked.append(by_cat[cat].pop(0))
+        i += 1
+    return picked[:n]
 
 
 if __name__ == "__main__":

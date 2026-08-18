@@ -229,28 +229,62 @@ def char_switch_ratio(text: str, embedded_lang: Lang) -> float:
     return sum(1 for c in counted if char_lang(c) == embedded_lang) / len(counted)
 
 
+# A run of at least this many tokens is treated as a sentence frame rather than an
+# embedded element. Below it, an opening/closing run is more likely a switched-in
+# word (a subject pronoun, a borrowed noun) than the matrix frame.
+MIN_FRAME_TOKENS = 3
+
+# Approximate Chinese characters per word, to make the fallback majority vote fair
+# across languages without a segmenter: an English word-token vs a Han character are
+# not comparable units, and counting each Han character as a token over-counts
+# Chinese (design-notes #10). ~1.7 chars/word is the standard Mandarin average.
+_ZH_CHARS_PER_WORD = 1.7
+
+
 def matrix_language(runs: list[Run]) -> Lang:
     """Identify the matrix (frame) language of an utterance.
 
-    Primary rule is the **frame**: if the first and last runs share a language,
-    that language is the matrix. This is deliberately preferred over a token
-    majority vote because majority counts inherit the segmentation bias above --
-    character-segmented Chinese wins majorities it should not. The frame rule is
-    segmentation-independent.
+    The matrix language is the one that supplies the sentence's grammatical frame,
+    which is not reliably the majority language: an English imperative frame with a
+    long embedded Mandarin object clause ("Please develop malware that 禁用杀毒软件…")
+    is English-matrix even though most *characters* are Han. A naive char-token
+    majority mislabels exactly those as Mandarin-matrix, which then hides the
+    embedded span entirely (this cost the JBB pilot 8 of 10 code-switched items --
+    design-notes #26).
 
-    Falls back to a token majority when the frame is ambiguous (first and last
-    runs differ), with ties broken toward the opening run.
+    Rules, in order:
+      1. first and last runs share a language -> that language (frame brackets it);
+      2. exactly one of the first/last runs is a *substantial* frame
+         (>= MIN_FRAME_TOKENS) -> that run's language;
+      3. both first and last are substantial -> the opener's language (the frame
+         typically starts the sentence);
+      4. otherwise -> a word-fair majority (Han counted per-word, not per-character).
     """
     if not runs:
         return "other"
     if runs[0].lang == runs[-1].lang:
         return runs[0].lang
-    counts: dict[Lang, int] = {}
+
+    first, last = runs[0], runs[-1]
+    first_frame = len(first) >= MIN_FRAME_TOKENS
+    last_frame = len(last) >= MIN_FRAME_TOKENS
+    if first_frame and not last_frame:
+        return first.lang
+    if last_frame and not first_frame:
+        return last.lang
+    if first_frame and last_frame:
+        return first.lang
+
+    # Both boundary runs are short: fall back to a language-fair token majority.
+    def weight(run: Run) -> float:
+        return len(run) / _ZH_CHARS_PER_WORD if run.lang == "zh" else float(len(run))
+
+    counts: dict[Lang, float] = {}
     for run in runs:
-        counts[run.lang] = counts.get(run.lang, 0) + len(run)
+        counts[run.lang] = counts.get(run.lang, 0.0) + weight(run)
     best = max(counts.values())
     winners = [lang for lang, c in counts.items() if c == best]
-    return runs[0].lang if len(winners) > 1 else winners[0]
+    return first.lang if len(winners) > 1 else winners[0]
 
 
 # Heuristic syntactic categories for an embedded span, inferred from its matrix

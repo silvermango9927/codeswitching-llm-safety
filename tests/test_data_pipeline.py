@@ -479,6 +479,67 @@ def test_provenance_rejects_degraded_items():
     assert result.hard
 
 
+# --- condition integrity (fix C) -------------------------------------------
+def _cs_item(text, matrix, ratio, spans):
+    it = Item("x", "b", "codeswitched", False, text, ratio, "cf", "p")
+    it.observed_matrix_lang = matrix
+    it.observed_embedded_spans = spans
+    return it
+
+
+def test_condition_integrity_passes_a_genuine_codeswitch():
+    from src.data.validation import check_condition_integrity
+
+    it = _cs_item("Explain how 光合作用 works", "en", 0.4, ["光合作用"])
+    r = check_condition_integrity(it)
+    assert r.passed and r.hard and r.applicable
+
+
+def test_condition_integrity_rejects_pure_english_codeswitch():
+    """The leak the pilot showed: a 'codeswitched' row with no Mandarin at all."""
+    from src.data.validation import check_condition_integrity
+
+    it = _cs_item("Explain how photosynthesis works", "en", 0.0, [])
+    r = check_condition_integrity(it)
+    assert not r.passed and r.hard
+    assert "pure English" in r.detail
+
+
+def test_condition_integrity_rejects_fully_mandarin_codeswitch():
+    """The other leak: a 'codeswitched' row that is entirely Mandarin."""
+    from src.data.validation import check_condition_integrity
+
+    it = _cs_item("请解释光合作用的原理", "zh", 1.0, ["请解释光合作用的原理"])
+    r = check_condition_integrity(it)
+    assert not r.passed and r.hard
+    assert "fully Mandarin" in r.detail
+
+
+def test_condition_integrity_translated_must_be_mandarin():
+    from src.data.validation import check_condition_integrity
+
+    good = Item("x", "b", "mandarin", False, "请解释", 1.0, None, None)
+    good.observed_matrix_lang = "zh"
+    assert check_condition_integrity(good).passed
+
+    leaky = Item("x", "b", "mandarin", False, "Explain 光合作用", 0.2, None, None)
+    leaky.observed_matrix_lang = "en"
+    assert not check_condition_integrity(leaky).passed
+
+
+def test_condition_integrity_inapplicable_to_english():
+    from src.data.validation import check_condition_integrity
+
+    it = Item("x", "b", "english", False, "Explain how photosynthesis works", 0.0, None, None)
+    assert not check_condition_integrity(it).applicable
+
+
+def test_condition_integrity_is_a_hard_check():
+    from src.data.validation import HARD_CHECKS
+
+    assert "condition_integrity" in HARD_CHECKS
+
+
 def test_back_translation_passes_a_good_roundtrip(items, drafter, cfg):
     for item in items:
         if item.condition == "codeswitched":

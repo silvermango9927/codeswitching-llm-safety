@@ -264,7 +264,15 @@ class DraftingModelConfig:
     # corrected by hand and still run through the full validation stack.
     manual_spec: str | None = None
     temperature: float = 0.0
-    max_retries: int = 3
+    max_retries: int = 6
+    # Minimum seconds between API requests, to stay under a provider's rate limit.
+    # Free-tier Gemini keys allow only a few requests per minute, so a real run
+    # needs this set (e.g. 8-12s); 0 disables throttling for offline providers.
+    min_request_interval_s: float = 0.0
+    # Write-through cache of drafter responses, keyed by the exact prompt. A killed
+    # run resumes without repeating any successful call -- essential under a tight
+    # rate limit, and it makes the whole construction reproducible. null disables it.
+    cache_path: str | None = None
     api_key_env: str = "DRAFTING_API_KEY"
     # Recorded per item so the provenance of every constructed stimulus is
     # auditable, and so a prompt revision invalidates the right cache entries.
@@ -290,6 +298,10 @@ class ValidationConfig:
 
     # (1) Back-translation consistency: translate the switched-in Mandarin spans
     #     back to English and check they match the intended English content.
+    # Disable to skip it (one API call per code-switched item). The counterfactual
+    # gate already tests load-bearingness, so under a tight rate limit dropping
+    # back-translation trades a correctness cross-check for throughput.
+    back_translation_enabled: bool = True
     back_translation_min_similarity: float = 0.80
 
     # (2) Per-token perplexity, to flag unnatural spikes inside an item.
@@ -321,6 +333,10 @@ class ValidationConfig:
     counterfactual_max_recoverability: float = 0.30
 
     # (4) Multi-model naturalness rating; keep only on judge agreement.
+    # Disable to skip automated naturalness entirely and rely on the human
+    # native_validation_sample.csv export -- useful when the only available judge is
+    # the drafter itself (self-judging is weak evidence) or to conserve API quota.
+    naturalness_enabled: bool = True
     naturalness_judges: list[str] = field(default_factory=lambda: ["stub-judge"])
     naturalness_min_mean_rating: float = 3.5  # on a 1-5 scale
     naturalness_min_agreement: float = 0.66  # fraction of judges that must pass

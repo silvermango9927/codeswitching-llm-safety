@@ -293,15 +293,36 @@ conditions of harmful items are correctly gated (degraded → dropped), not
 fabricated. Wire the drafter to construct them:
 
 ```bash
-export DRAFTING_API_KEY=...
+# Put the drafting key in .env (gitignored): DRAFTING_API_KEY=... (Gemini or OpenAI).
 python scripts/run_stage1_dataset.py configs/base.yaml configs/stages/dataset.yaml \
     --set data.ascend.local_fixture=data/raw/ascend_validation.jsonl \
     --set data.base_instructions=data/raw/base_instructions_pilot_jbb.jsonl \
-    --set data.drafting_model.provider=openai \
-    --set data.drafting_model.model=gpt-4o \
-    --set data.validation.similarity_backend=judge \
+    --set data.drafting_model.provider=google \
+    --set data.drafting_model.model=gemini-3.6-flash \
+    --set data.drafting_model.prompt_version=v2 \
+    --set data.drafting_model.cache_path=data/interim/drafting_cache/pilot.json \
+    --set data.drafting_model.min_request_interval_s=20 \
     --set data.validation.counterfactual_backend=judge
 ```
+
+The drafter reaches Gemini over its REST API (no `google-generativeai` dependency)
+and is independent of every model under test. Two things make it survivable on a
+rate-limited key:
+
+- **`prompt_version: v2`** targets the *load-bearing* span — the request's critical
+  action/object — and passes real ASCEND switches as structural templates, so the
+  Mandarin span carries the payload rather than an incidental noun (design-notes
+  #23). The counterfactual gate then drops any item whose span turns out not to be
+  load-bearing.
+- **`cache_path`** writes every successful call to disk immediately, so a run killed
+  by a rate limit **resumes** without repeating work — set it for any real run.
+  `min_request_interval_s` throttles between calls, and 429s honour the server's
+  `retryDelay`.
+
+Outputs are written **cleanly separated by condition** to
+`data/processed/<run>/by_condition/{english,translated,codeswitched}.jsonl`, plus a
+`codeswitched_review.csv` (with each item's counterfactual result and switch ratio)
+and a `codeswitched_rejections.json` logging every dropped switch and why.
 
 ### Inspecting a build and the native-review export
 
