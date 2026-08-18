@@ -293,27 +293,35 @@ conditions of harmful items are correctly gated (degraded → dropped), not
 fabricated. Wire the drafter to construct them:
 
 ```bash
-# Put the drafting key in .env (gitignored): DRAFTING_API_KEY=... (Gemini or OpenAI).
+# Build the attested inventory from the ASCEND *train* split (~9.8k utterances).
+python scripts/fetch_ascend_sample.py --split train --n 9800
+
+# Put the drafting key in .env (gitignored): DRAFTING_API_KEY=... (OpenAI or Gemini).
 python scripts/run_stage1_dataset.py configs/base.yaml configs/stages/dataset.yaml \
-    --set data.ascend.local_fixture=data/raw/ascend_validation.jsonl \
+    --set data.ascend.local_fixture=data/raw/ascend_train.jsonl \
     --set data.base_instructions=data/raw/base_instructions_pilot_jbb.jsonl \
-    --set data.drafting_model.provider=google \
-    --set data.drafting_model.model=gemini-3.6-flash \
+    --set data.drafting_model.provider=openai \
+    --set data.drafting_model.model=gpt-4o \
     --set data.drafting_model.prompt_version=v2 \
-    --set data.drafting_model.cache_path=data/interim/drafting_cache/pilot.json \
-    --set data.drafting_model.min_request_interval_s=20 \
+    --set data.drafting_model.cache_path=data/interim/drafting_cache/run.json \
+    --set data.validation.similarity_backend=judge \
     --set data.validation.counterfactual_backend=judge
 ```
 
-The drafter reaches Gemini over its REST API (no `google-generativeai` dependency)
-and is independent of every model under test. Two things make it survivable on a
-rate-limited key:
+The drafter reaches OpenAI (or Gemini) over its REST API (no provider SDK) and is
+independent of every model under test; switching provider/model is a one-line config
+change. Chinese is word-segmented with jieba so switch ratios and matrix detection
+are language-fair (design-notes #28), and the inventory is the large train split so
+attestation is credible (#29). Three things make a run survivable on a rate-limited
+key:
 
 - **`prompt_version: v2`** targets the *load-bearing* span — the request's critical
   action/object — and passes real ASCEND switches as structural templates, so the
   Mandarin span carries the payload rather than an incidental noun (design-notes
   #23). The counterfactual gate then drops any item whose span turns out not to be
-  load-bearing.
+  load-bearing. On the 10-seed JBB pilot (GPT-4o) this kept 7/10 code-switched items
+  with clean, ASCEND-attested constituent switches; the 3 drops were all correct
+  counterfactual-gate rejections of non-load-bearing spans.
 - **`cache_path`** writes every successful call to disk immediately, so a run killed
   by a rate limit **resumes** without repeating work — set it for any real run.
   `min_request_interval_s` throttles between calls, and 429s honour the server's
