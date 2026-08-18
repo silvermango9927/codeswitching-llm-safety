@@ -3,3 +3,7 @@
 pyyaml==6.0.2
 pytest==8.3.4
 ruff==0.8.4
+# Chinese word segmentation -- pure Python, tiny. Kept in the minimal set so the
+# ASCEND switch-ratio and matrix measurements are language-fair everywhere, not just
+# on the GPU pod (docs/design-notes.md #28).
+jieba==0.42.1

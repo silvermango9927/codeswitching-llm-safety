@@ -12,10 +12,10 @@ data:
     # never reported; a real run must load the real corpus.
     local_fixture: tests/fixtures/ascend_fixture.jsonl
     max_utterances: null
-    # `jieba` if installed gives proper Chinese word segmentation; `char` is the
-    # dependency-free default and over-counts Chinese relative to English words
-    # (docs/design-notes.md #10).
-    zh_segmenter: char
+    # `jieba` gives proper Chinese word segmentation so switch ratios and the matrix
+    # decision are language-fair; `char` is a dependency-free fallback that
+    # over-counts Chinese relative to English words (docs/design-notes.md #10, #28).
+    zh_segmenter: jieba
     min_span_tokens: 1
     min_utterance_tokens: 4
     # Utterances that are ~entirely one language contain no intra-sentential

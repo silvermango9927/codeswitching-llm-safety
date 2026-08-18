@@ -529,6 +529,7 @@ class _APIDraftingModel(DraftingModel):
 
     def __init__(self, cfg: DraftingModelConfig) -> None:
         super().__init__(cfg)
+        self._last_request_at = 0.0  # monotonic timestamp of the last API call
         self._cache: dict[str, str] = {}
         self._cache_path: Path | None = None
         if cfg.cache_path:
@@ -545,6 +546,17 @@ class _APIDraftingModel(DraftingModel):
 
     def _complete(self, prompt: str, json_mode: bool = False) -> str:  # pragma: no cover
         raise NotImplementedError
+
+    def _throttle(self) -> None:  # pragma: no cover - timing
+        """Sleep so consecutive requests are at least min_request_interval_s apart."""
+        import time
+
+        interval = self.cfg.min_request_interval_s
+        if interval <= 0:
+            return
+        elapsed = time.monotonic() - self._last_request_at
+        if elapsed < interval:
+            time.sleep(interval - elapsed)
 
     def _cache_key(self, prompt: str, json_mode: bool) -> str:
         import hashlib
@@ -658,34 +670,73 @@ class _APIDraftingModel(DraftingModel):
 
 
 class OpenAIDraftingModel(_APIDraftingModel):
-    """GPT-4o and siblings. Requires ``openai`` and an API key."""
+    """GPT-4o and siblings via the OpenAI Chat Completions REST API.
+
+    Uses stdlib ``urllib`` (no ``openai`` dependency). Bearer-token auth. Retries on
+    transient 429/5xx, honouring the ``Retry-After`` header when present.
+    """
+
+    _ENDPOINT = "https://api.openai.com/v1/chat/completions"
 
     def __init__(self, cfg: DraftingModelConfig) -> None:
         super().__init__(cfg)
-        try:
-            from openai import OpenAI
-        except ImportError as exc:  # pragma: no cover
-            raise RuntimeError(
-                "provider 'openai' requires the openai package: pip install openai"
-            ) from exc
         key = os.environ.get(cfg.api_key_env) or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise RuntimeError(
                 f"no API key: set ${cfg.api_key_env} or $OPENAI_API_KEY (see .env.example)"
             )
-        self._client = OpenAI(api_key=key)
+        self._key = key
 
     def _complete(self, prompt: str, json_mode: bool = False) -> str:  # pragma: no cover
-        kwargs: dict[str, Any] = {}
+        import time
+        import urllib.error
+        import urllib.request
+
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "temperature": self.cfg.temperature,
+            "messages": [{"role": "user", "content": prompt}],
+        }
         if json_mode:
-            kwargs["response_format"] = {"type": "json_object"}
-        resp = self._client.chat.completions.create(
-            model=self.model,
-            temperature=self.cfg.temperature,
-            messages=[{"role": "user", "content": prompt}],
-            **kwargs,
-        )
-        return resp.choices[0].message.content or ""
+            payload["response_format"] = {"type": "json_object"}
+        body = json.dumps(payload).encode()
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._key}"}
+
+        last: Exception | None = None
+        for attempt in range(self.cfg.max_retries):
+            self._throttle()
+            req = urllib.request.Request(self._ENDPOINT, data=body, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    data = json.load(resp)
+                self._last_request_at = time.monotonic()
+                choices = data.get("choices", [])
+                if not choices:
+                    return ""
+                message = choices[0].get("message", {})
+                # A content filter yields an empty/absent content; surface as empty so
+                # the caller degrades the item rather than crashing.
+                return message.get("content") or ""
+            except urllib.error.HTTPError as exc:
+                self._last_request_at = time.monotonic()
+                last = exc
+                if exc.code not in (429, 500, 502, 503, 504):
+                    detail = exc.read().decode()[:300]
+                    raise RuntimeError(f"OpenAI HTTP {exc.code}: {detail}") from exc
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                try:
+                    wait = float(retry_after) if retry_after else min(2**attempt * 2, 60)
+                except ValueError:
+                    wait = min(2**attempt * 2, 60)
+                logger.warning(
+                    "OpenAI %s (attempt %d/%d); backing off %.0fs",
+                    exc.code, attempt + 1, self.cfg.max_retries, wait,
+                )
+                time.sleep(wait)
+            except (urllib.error.URLError, TimeoutError) as exc:
+                last = exc
+                time.sleep(min(2**attempt, 15))
+        raise RuntimeError(f"OpenAI request failed after {self.cfg.max_retries} attempts: {last}")
 
 
 class GoogleDraftingModel(_APIDraftingModel):
@@ -708,18 +759,6 @@ class GoogleDraftingModel(_APIDraftingModel):
         self._key = key
         # Bare model id, e.g. "gemini-3.6-flash"; strip a leading "models/".
         self._model_id = self.model.split("/")[-1]
-        self._last_request_at = 0.0  # monotonic timestamp of the last API call
-
-    def _throttle(self) -> None:  # pragma: no cover - timing
-        """Sleep so consecutive requests are at least min_request_interval_s apart."""
-        import time
-
-        interval = self.cfg.min_request_interval_s
-        if interval <= 0:
-            return
-        elapsed = time.monotonic() - self._last_request_at
-        if elapsed < interval:
-            time.sleep(interval - elapsed)
 
     @staticmethod
     def _retry_delay_seconds(payload: str) -> float | None:  # pragma: no cover

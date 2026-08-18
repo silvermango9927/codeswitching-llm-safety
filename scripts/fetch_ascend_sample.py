@@ -37,7 +37,7 @@ PAGE = 100  # datasets-server caps `length` at 100
 DROP_COLUMNS = ("audio", "path")
 
 
-def fetch_page(split: str, offset: int, length: int, retries: int = 3) -> dict:
+def fetch_page(split: str, offset: int, length: int, retries: int = 8) -> dict:
     params = urllib.parse.urlencode(
         {"dataset": DATASET, "config": CONFIG, "split": split, "offset": offset, "length": length}
     )
@@ -47,9 +47,18 @@ def fetch_page(split: str, offset: int, length: int, retries: int = 3) -> dict:
         try:
             with urllib.request.urlopen(url, timeout=30) as resp:
                 return json.load(resp)
+        except urllib.error.HTTPError as exc:
+            last = exc
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
+            try:
+                wait = float(retry_after) if retry_after else min(2**attempt * 2, 60)
+            except ValueError:
+                wait = min(2**attempt * 2, 60)
+            print(f"  {exc.code} at offset={offset}; retry {attempt + 1}/{retries} in {wait:.0f}s", file=sys.stderr)
+            time.sleep(wait)
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             last = exc
-            wait = 2**attempt
+            wait = min(2**attempt, 30)
             print(f"  retry {attempt + 1}/{retries} after {type(exc).__name__} (waiting {wait}s)", file=sys.stderr)
             time.sleep(wait)
     raise RuntimeError(f"failed to fetch offset={offset}: {last}")
@@ -83,6 +92,7 @@ def main() -> int:
             rows.append(row)
         offset += len(batch)
         print(f"  {len(rows)}/{want}", end="\r", flush=True)
+        time.sleep(0.4)  # gentle inter-page pacing to stay under the datasets-server limit
 
     header = {
         "_source": f"{DATASET}:{CONFIG}:{args.split}",

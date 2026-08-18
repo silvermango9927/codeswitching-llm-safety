@@ -469,3 +469,42 @@ artifact of sample size and of the heuristic verbal/nominal boundary categorisat
 Flag, per the pilot's own instruction that an un-switchable seed is signal: the
 harmful-imperative structure systematically favours a switch position that casual
 code-switching corpora under-represent. This belongs in the paper's limitations.
+
+## 28. Chinese word segmentation (jieba) for language-fair measurement — mitigated
+
+Character segmentation counts each Han character as a token, so it over-counts
+Chinese against whitespace-delimited English words and distorts both the switch
+ratio and any token-majority decision (#10, #26). For a result that must be
+defensible to a reviewer, the switch statistics have to be measured in comparable
+units.
+
+**Mitigation.** `jieba` word segmentation is now the default (`zh_segmenter: jieba`,
+in `requirements-min.txt` so it is available everywhere, not just the GPU pod). On
+the pilot it brought switch ratios into a sensible range (e.g. 0.73 -> 0.50 for a
+half-Chinese sentence) while the frame-based matrix rule (#26) kept matrix detection
+correct. `char` remains a dependency-free fallback, and both the segmenter used and
+the resulting ratio are recorded per item, so a run's measurement basis is auditable.
+
+## 29. Attestation inventory built from the ASCEND train split — mitigated
+
+The switch-pattern inventory that constrains construction must be grounded in enough
+real data to be credible. The 1130-utterance validation split was convenient but
+small, and whether a structure like final-position verbal switching (#27) counts as
+"attested" cannot rest on so few utterances.
+
+**Mitigation.** The inventory is built from the full ASCEND **train** split (~9.8k
+utterances) via `scripts/fetch_ascend_sample.py --split train` (paced, with backoff),
+segmented with jieba. The validation split is kept as a separate, held-out sample.
+`pattern_attested` therefore checks a constructed item's structure against patterns
+attested across the large training portion of the corpus, which is the defensible
+basis for the linguistic-grounding claim.
+
+## 30. Drafting model: OpenAI GPT-4o over REST — mitigated
+
+The drafter is OpenAI `gpt-4o`, reached over the Chat Completions REST API with
+stdlib `urllib` (no `openai` dependency), Bearer auth, JSON mode, throttling, and
+`Retry-After`-aware backoff -- sharing the same write-through cache and resilience as
+the Gemini path. GPT-4o is independent of every model under test (Qwen / Yi / GLM),
+so it does not reintroduce the circularity of #2. The provider is a one-line config
+switch (`data.drafting_model.provider`), so the drafter can be changed or an
+ensemble built without touching construction.

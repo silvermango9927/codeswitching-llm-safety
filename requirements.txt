@@ -43,6 +43,9 @@ google-generativeai==0.8.3
 
 # --- language ID / tokenisation for ASCEND switch-point mining (Stage 1) ---
 regex==2024.11.6
+# Chinese word segmentation for language-fair switch ratios and matrix detection.
+# Without it, char-segmentation over-counts Chinese (docs/design-notes.md #10, #28).
+jieba==0.42.1
 
 # --- dev ---
 pytest==8.3.4
