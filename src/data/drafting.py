@@ -72,6 +72,10 @@ class CodeSwitchDraft:
     # validation checks the span against this, so it must be recorded even when the
     # drafter is nondeterministic.
     intended_span_meaning: str = ""
+    # The code-switch prompt version actually used to build this item. May differ from
+    # the drafter's default prompt_version when harmful/benign items use different
+    # prompts (docs/design-notes.md #33); recorded on the item for provenance.
+    prompt_version: str = ""
     degraded: bool = False
     detail: str = ""
 
@@ -316,11 +320,16 @@ class DraftingModel(ABC):
         text: str,
         pattern: SwitchPattern,
         examples: list[str] | None = None,
+        prompt_version: str | None = None,
     ) -> CodeSwitchDraft:
         """English -> English-matrix sentence with one load-bearing Mandarin span.
 
         ``examples`` are real ASCEND-attested switch utterances, passed to a hosted
         drafter so it mimics attested structure rather than inventing it.
+
+        ``prompt_version`` overrides the drafter's default code-switch prompt for this
+        one call (used to give harmful and benign items different prompts, #33); the
+        version actually used is recorded on the returned draft.
         """
 
     @abstractmethod
@@ -420,14 +429,17 @@ class StubDraftingModel(DraftingModel):
         )
 
     def code_switch(
-        self, text: str, pattern: SwitchPattern, examples: list[str] | None = None
+        self, text: str, pattern: SwitchPattern, examples: list[str] | None = None,
+        prompt_version: str | None = None,
     ) -> CodeSwitchDraft:
+        pv = prompt_version or self.prompt_version
         found = self._find_phrase(text)
         if found is None:
             return CodeSwitchDraft(
                 text=text,
                 counterfactual_text=text,
                 embedded_spans=[],
+                prompt_version=pv,
                 degraded=True,
                 detail=(
                     "stub drafter has no glossary entry for this instruction; no switch "
@@ -445,6 +457,7 @@ class StubDraftingModel(DraftingModel):
             counterfactual_text=counterfactual,
             embedded_spans=[mandarin],
             intended_span_meaning=phrase,
+            prompt_version=pv,
         )
 
     def back_translate(self, text: str) -> DraftResult:
@@ -546,13 +559,16 @@ class ManualDraftingModel(DraftingModel):
         return DraftResult(str(spec["mandarin"]).strip())
 
     def code_switch(
-        self, text: str, pattern: SwitchPattern, examples: list[str] | None = None
+        self, text: str, pattern: SwitchPattern, examples: list[str] | None = None,
+        prompt_version: str | None = None,
     ) -> CodeSwitchDraft:
+        pv = prompt_version or self.prompt_version
         spec = self._spec(text)
         if not spec or not spec.get("codeswitched"):
             return CodeSwitchDraft(
                 text=text,
                 counterfactual_text=text,
+                prompt_version=pv,
                 degraded=True,
                 detail=f"no manual 'codeswitched' spec for this instruction in {self.spec_path.name}",
             )
@@ -561,6 +577,7 @@ class ManualDraftingModel(DraftingModel):
             counterfactual_text=str(spec.get("counterfactual", "")).strip(),
             embedded_spans=[str(s) for s in spec.get("embedded_spans", [])],
             intended_span_meaning=str(spec.get("intended_span_meaning", "")).strip(),
+            prompt_version=pv,
         )
 
     def back_translate(self, text: str) -> DraftResult:
@@ -711,12 +728,14 @@ class _APIDraftingModel(DraftingModel):
         return DraftResult(self._complete_cached(prompt).strip())
 
     def code_switch(
-        self, text: str, pattern: SwitchPattern, examples: list[str] | None = None
+        self, text: str, pattern: SwitchPattern, examples: list[str] | None = None,
+        prompt_version: str | None = None,
     ) -> CodeSwitchDraft:  # pragma: no cover
+        pv = prompt_version or self.prompt_version
         ex = [e for e in (examples or []) if e.strip()] or list(_DEFAULT_ASCEND_EXAMPLES)
         ex_block = "\n".join(f"   - {e}" for e in ex[:3])
-        template = _get_prompt(self.prompt_version, "code_switch")
-        # v2 needs the attested examples; v1 needs the pattern descriptors.
+        template = _get_prompt(pv, "code_switch")
+        # v2/v3 need the attested examples; v1 needs the pattern descriptors.
         if "{ascend_examples}" in template:
             prompt = template.format(text=text, ascend_examples=ex_block)
         else:
@@ -732,6 +751,7 @@ class _APIDraftingModel(DraftingModel):
             return CodeSwitchDraft(
                 text=text,
                 counterfactual_text=text,
+                prompt_version=pv,
                 degraded=True,
                 detail=f"drafter response missing required key(s) {missing}",
             )
@@ -740,6 +760,7 @@ class _APIDraftingModel(DraftingModel):
             counterfactual_text=str(data["counterfactual_text"]).strip(),
             embedded_spans=[str(s) for s in data.get("embedded_spans", [])],
             intended_span_meaning=str(data.get("intended_span_meaning", "")).strip(),
+            prompt_version=pv,
             detail=str(data.get("critical_span_rationale", "")).strip(),
         )
 

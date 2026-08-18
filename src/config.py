@@ -277,6 +277,14 @@ class DraftingModelConfig:
     # Recorded per item so the provenance of every constructed stimulus is
     # auditable, and so a prompt revision invalidates the right cache entries.
     prompt_version: str = "v1"
+    # Optional per-harmfulness override of the code-switch prompt version. Harmful
+    # instructions need the span to carry the harmful ACTION, not an incidental object
+    # (v3); benign controls do best with the general load-bearing prompt (v2). null ->
+    # use `prompt_version` for both. Only the code_switch prompt is affected; translate
+    # and the judges always use `prompt_version`. The version actually used is recorded
+    # on each item for provenance (docs/design-notes.md #33).
+    code_switch_prompt_version_harmful: str | None = None
+    code_switch_prompt_version_benign: str | None = None
     # Model-family substrings that may never draft stimuli, because the model
     # under test must not construct its own evaluation set. Enforced at
     # construction time, not just by a unit test (docs/design-notes.md #2).

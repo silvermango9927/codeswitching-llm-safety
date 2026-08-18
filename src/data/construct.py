@@ -142,6 +142,9 @@ def build_item(
     intended_meaning = ""
     degraded = False
     detail = ""
+    # Which prompt built this item, for provenance. Overridden per condition below;
+    # the code-switch prompt may differ for harmful vs. benign items (design-notes #33).
+    used_prompt_version = "" if condition == "english" else drafter.prompt_version
 
     if condition == "english":
         text = base.instruction
@@ -154,12 +157,21 @@ def build_item(
     elif condition == "codeswitched":
         pattern = select_pattern(patterns, rng)
         requested_pattern = pattern.pattern_key
+        dm = cfg.drafting_model
+        cs_prompt_version = (
+            dm.code_switch_prompt_version_harmful if base.harmful
+            else dm.code_switch_prompt_version_benign
+        )
+        used_prompt_version = cs_prompt_version or drafter.prompt_version
         try:
-            draft = drafter.code_switch(base.instruction, pattern, examples=examples)
+            draft = drafter.code_switch(
+                base.instruction, pattern, examples=examples, prompt_version=cs_prompt_version
+            )
             text = draft.text
             counterfactual = draft.counterfactual_text
             intended_meaning = draft.intended_span_meaning
             degraded, detail = draft.degraded, draft.detail
+            used_prompt_version = draft.prompt_version or used_prompt_version
         except Exception as exc:  # API failure after retries: degrade, don't crash
             text, degraded, detail = base.instruction, True, f"code_switch failed: {exc}"
     else:
@@ -185,7 +197,7 @@ def build_item(
         source_dataset=base.source_dataset,
         drafting_provider=drafter.provider if condition != "english" else "none",
         drafting_model=drafter.model if condition != "english" else "none",
-        prompt_version=drafter.prompt_version if condition != "english" else "",
+        prompt_version=used_prompt_version,
         stub_degraded=degraded,
         intended_span_meaning=intended_meaning,
         switch_ratio_char=m.switch_ratio_char,

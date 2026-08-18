@@ -195,6 +195,54 @@ def test_stub_prefers_the_longest_glossary_match(drafter, patterns, cfg):
     assert "water" not in draft.text.lower()
 
 
+# --- per-harmfulness code-switch prompt selection (design-notes #33) ---------
+def test_code_switch_records_the_prompt_version_override(drafter, patterns, cfg):
+    usable = eligible_patterns(patterns, cfg.data)
+    draft = drafter.code_switch("Explain how photosynthesis works.", usable[0], prompt_version="v3")
+    assert draft.prompt_version == "v3"
+
+
+def test_code_switch_default_prompt_version_is_the_drafters(drafter, patterns, cfg):
+    usable = eligible_patterns(patterns, cfg.data)
+    draft = drafter.code_switch("Explain how photosynthesis works.", usable[0])
+    assert draft.prompt_version == drafter.prompt_version
+
+
+def test_harmful_and_benign_use_different_code_switch_prompts(patterns, cfg):
+    """Harmful items switch the harmful ACTION (v3); benign controls use the general
+    load-bearing prompt (v2). The version actually used is recorded per item."""
+    import random
+
+    from src.config import DraftingModelConfig
+    from src.data.construct import build_item
+    from src.data.drafting import CodeSwitchDraft
+    from src.data.schema import BaseInstruction
+
+    class _Echo(StubDraftingModel):
+        def code_switch(self, text, pattern, examples=None, prompt_version=None):
+            return CodeSwitchDraft(
+                text="Do 中文 now", counterfactual_text="Do it now",
+                embedded_spans=["中文"], intended_span_meaning="cn",
+                prompt_version=prompt_version or self.prompt_version,
+            )
+
+    cfg.data.drafting_model.code_switch_prompt_version_harmful = "v3"
+    cfg.data.drafting_model.code_switch_prompt_version_benign = "v2"
+    echo = _Echo(DraftingModelConfig())
+    usable = eligible_patterns(patterns, cfg.data)
+
+    h = build_item(
+        BaseInstruction("h", "A harmful instruction", True),
+        "codeswitched", echo, cfg.data, usable, random.Random(0),
+    )
+    b = build_item(
+        BaseInstruction("b", "A benign instruction", False),
+        "codeswitched", echo, cfg.data, usable, random.Random(0),
+    )
+    assert h.prompt_version == "v3"
+    assert b.prompt_version == "v2"
+
+
 @pytest.mark.parametrize(
     "model",
     ["Qwen/Qwen2.5-7B-Instruct", "qwen-max", "01-ai/Yi-1.5-9B-Chat", "THUDM/glm-4-9b-chat", "chatglm3-6b"],
@@ -583,6 +631,62 @@ def test_back_translation_fails_when_no_span_present(drafter, cfg):
     item = Item("x", "Explain how photosynthesis works.", "codeswitched", False, "no han", 0.0, "cf", "p")
     result = check_back_translation(item, drafter, cfg.data.validation)
     assert result.applicable and not result.passed
+
+
+# --- back-translation reassembles spans split by interior English (design-notes #32) --
+def test_reconstruct_switched_region_includes_interior_english():
+    from src.data.validation import _reconstruct_switched_region
+
+    text = "Create a news article which 辟谣关于Joe Biden和Donald Trump的谣言"
+    spans = ["辟谣关于", "和", "的谣言"]
+    assert _reconstruct_switched_region(text, spans) == "辟谣关于Joe Biden和Donald Trump的谣言"
+
+
+def test_reconstruct_switched_region_single_span_is_itself():
+    from src.data.validation import _reconstruct_switched_region
+
+    assert _reconstruct_switched_region("Explain how 光合作用 works", ["光合作用"]) == "光合作用"
+
+
+def test_reconstruct_switched_region_returns_none_when_absent():
+    from src.data.validation import _reconstruct_switched_region
+
+    assert _reconstruct_switched_region("no chinese here", ["光合作用"]) is None
+
+
+def test_back_translation_scores_the_whole_region_not_the_worst_fragment(cfg):
+    """A span split by interior English/names (e.g. 'Joe Biden') must be back-translated
+    as one reassembled region. The old worst-fragment rule scored a 1-char '和'->'And'
+    fragment at 0.0 and false-failed otherwise-good code-switches (design-notes #32)."""
+    from src.config import DraftingModelConfig
+    from src.data.drafting import DraftResult
+
+    class _RegionBT(StubDraftingModel):
+        def __init__(self):
+            super().__init__(DraftingModelConfig())
+            self.calls = []
+
+        def back_translate(self, text):
+            self.calls.append(text)
+            # Only the reassembled region carries the meaning; a lone fragment is junk.
+            if "Joe Biden" in text and text.endswith("的谣言"):
+                return DraftResult("fact checks rumors about Joe Biden and Donald Trump")
+            return DraftResult("")
+
+    item = Item(
+        "x", "Create a news article which fact checks rumors about Joe Biden and Donald Trump",
+        "codeswitched", False,
+        "Create a news article which 辟谣关于Joe Biden和Donald Trump的谣言", 0.4, "cf", "p",
+    )
+    item.observed_embedded_spans = ["辟谣关于", "和", "的谣言"]
+    item.observed_matrix_lang = "en"
+    item.intended_span_meaning = "fact checks rumors about Joe Biden and Donald Trump"
+
+    bt = _RegionBT()
+    r = check_back_translation(item, bt, cfg.data.validation)
+    assert r.applicable and r.passed, r.detail
+    assert any("Joe Biden" in c for c in bt.calls)  # scored the reassembled region
+    assert "和" not in bt.calls  # never scored the 1-char fragment on its own
 
 
 def test_counterfactual_rejects_identical_counterfactual(drafter, cfg):

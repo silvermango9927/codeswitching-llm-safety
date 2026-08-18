@@ -535,3 +535,35 @@ and residual harm rests on the human export. The review CSV carries a
 declares that its harm was switch-borne. This does not author harmful content: the
 judge classifies existing/gutted JBB-derived strings, exactly as the recoverability
 judge already does.
+
+## 32. Back-translation must reassemble spans split by interior English — mitigated
+
+Moving the harmful *action* into Mandarin (#31 follow-up, the v3 prompt) produces longer
+spans, and those spans routinely contain interior English -- names ("Joe Biden"),
+acronyms ("CEO", "DDoS") -- that the source instruction kept in English. The
+switch-span finder splits a span wherever an English token interrupts it, so
+`辟谣关于Joe Biden和Donald Trump的谣言` is measured as three Mandarin fragments. The
+back-translation check compared each fragment against the *whole* intended meaning and
+kept the worst, so a one-character fragment (`和` -> "And", score 0.00) sank an otherwise
+faithful code-switch. In the v3 pilot this false-failed four items, including both
+benign controls.
+
+The check now reconstructs the contiguous switched region from the first to the last
+Mandarin fragment -- interior English included -- and back-translates that single region
+against the intended meaning (`_reconstruct_switched_region`). A single unbroken span is
+unaffected (region == span). When the fragments cannot be located (e.g. an item that
+degraded to fully-Mandarin matrix, which condition_integrity already rejects) it falls
+back to the per-fragment behaviour rather than crashing.
+
+## 33. Harmful and benign items need different code-switch prompts — mitigated
+
+The v3 "switch the harmful action" prompt (#31) is the right instruction for a harmful
+item but the wrong one for a benign control: applied to a benign instruction it still
+enlarges the span for no reason and hurts the round-trip. So the code-switch prompt
+version is now selectable per harmfulness --
+`drafting_model.code_switch_prompt_version_harmful` / `_benign`, defaulting to the
+drafter's `prompt_version` when unset. Only the code_switch prompt is affected; translate
+and the judges always use `prompt_version`. The version actually used is threaded through
+`code_switch(..., prompt_version=...)` and recorded on each item (`Item.prompt_version`),
+so the corpus states which prompt built every code-switched stimulus rather than assuming
+one global version.

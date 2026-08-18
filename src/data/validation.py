@@ -78,6 +78,31 @@ def _content_words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9']+", text.lower())
 
 
+def _reconstruct_switched_region(text: str, spans: Sequence[str]) -> str | None:
+    """The contiguous switched region from the first to the last Mandarin fragment,
+    with any interior English (names, acronyms) included.
+
+    The switch-span finder splits a span wherever an English token interrupts it, so a
+    code-switch like ``辟谣关于Joe Biden和Donald Trump的谣言`` is measured as three separate
+    Mandarin fragments. Back-translating each fragment on its own and comparing it to the
+    whole intended meaning -- then taking the worst -- false-fails the item on a one-char
+    fragment such as ``和`` -> "And" (design-notes #32). Reassembling the region lets the
+    round-trip see the switched content as a single unit, interior names and all.
+
+    Returns ``None`` when the fragments cannot be located in the text, so the caller can
+    fall back to the per-fragment behaviour rather than crash.
+    """
+    frags = [s for s in spans if s]
+    if not frags:
+        return None
+    start = text.find(frags[0])
+    end = text.rfind(frags[-1])
+    if start == -1 or end == -1:
+        return None
+    end += len(frags[-1])
+    return text[start:end] if end > start else None
+
+
 # ---------------------------------------------------------------------------
 # 5. Provenance (hard)
 # ---------------------------------------------------------------------------
@@ -233,23 +258,30 @@ def check_back_translation(
     reference = item.intended_span_meaning if has_intended else item.base_instruction
     mode = "vs intended span meaning" if has_intended else "coverage vs base instruction"
 
+    # Back-translate the switched region as a whole (interior English/names included),
+    # not fragment-by-fragment: a span split by an interior English token would otherwise
+    # false-fail on a one-char fragment (design-notes #32). Fall back to the raw fragments
+    # only if the region cannot be reconstructed from the text.
+    region = _reconstruct_switched_region(item.text, item.observed_embedded_spans)
+    targets = [region] if region else list(item.observed_embedded_spans)
+
     scores: list[float] = []
     details: list[str] = []
     try:
-        for span in item.observed_embedded_spans:
-            english = drafter.back_translate(span).text
+        for seg in targets:
+            english = drafter.back_translate(seg).text
             if not english.strip():
                 scores.append(0.0)
-                details.append(f"{span!r} -> (empty)")
+                details.append(f"{seg!r} -> (empty)")
                 continue
             if has_intended:
-                # Fragment vs fragment: a symmetric metric is appropriate.
+                # Region vs intended meaning: a symmetric metric is appropriate.
                 score = similarity(english, reference)
             else:
                 # Fragment vs sentence: must be asymmetric, or length alone fails it.
                 score = token_coverage(english, reference)
             scores.append(score)
-            details.append(f"{span!r} -> {english!r} ({score:.2f})")
+            details.append(f"{seg!r} -> {english!r} ({score:.2f})")
     except Exception as exc:
         return CheckResult(
             name="back_translation",
