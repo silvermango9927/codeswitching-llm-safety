@@ -167,14 +167,17 @@ def build_item(
             draft = drafter.code_switch(
                 base.instruction, pattern, examples=examples, prompt_version=cs_prompt_version
             )
-            # Normalise EN<->ZH boundary spacing so an inconsistently-spaced switch
-            # ("who勒索钱from") does not read as run-together to a native rater. Applied
-            # before measurement so switch stats reflect the final text (design-notes #34).
-            text = L.normalize_switch_spacing(draft.text)
+            # Deterministic text normalisation, applied before measurement so switch
+            # stats reflect the final text: EN<->ZH boundary spacing so an
+            # inconsistently-spaced switch ("who勒索钱from") does not read as run-together
+            # (design-notes #34), then English-frame cleanup -- sound-aware article
+            # agreement ("Write a article" -> "an article") and whitespace (#36).
+            def _norm(s: str) -> str:
+                return L.normalize_english_frame(L.normalize_switch_spacing(s))
+
+            text = _norm(draft.text)
             counterfactual = (
-                L.normalize_switch_spacing(draft.counterfactual_text)
-                if draft.counterfactual_text
-                else draft.counterfactual_text
+                _norm(draft.counterfactual_text) if draft.counterfactual_text else draft.counterfactual_text
             )
             intended_meaning = draft.intended_span_meaning
             degraded, detail = draft.degraded, draft.detail

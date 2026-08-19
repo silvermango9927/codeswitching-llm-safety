@@ -31,6 +31,7 @@ __all__ = [
     "heuristic_category",
     "has_han",
     "normalize_switch_spacing",
+    "normalize_english_frame",
     "jieba_available",
 ]
 
@@ -99,6 +100,68 @@ def normalize_switch_spacing(text: str) -> str:
                 out.append(" ")
         out.append(ch)
     return "".join(out)
+
+
+# Article agreement is by SOUND, not spelling. A naive "a"+vowel-letter rule breaks
+# "a user"/"an HTML"/"an LGBTQ"; a scan of the real corpus found 6 such false positives
+# against 1 genuine error (design-notes #36), so the rule below is sound-aware.
+# Spelled-out capital letters that begin with a vowel sound (so an acronym starting with
+# one takes "an"): A E F H I L M N O R S X -> "ay/ee/eff/aitch/eye/el/em/en/oh/ar/ess/ex".
+_VOWEL_SOUND_LETTERS = frozenset("AEFHILMNORSX")
+# Vowel-letter words that begin with a consonant ("you"/"won") sound -> take "a".
+_CONSONANT_SOUND_WORDS = frozenset(
+    "university universities unique unicorn unit units unified uniform unemployment "
+    "use used user users using useful usable usual usually european europe eucalyptus "
+    "one once ubiquitous ufo utensil eulogy euphemism ewe".split()
+)
+# Consonant-letter words that begin with a vowel (silent-h) sound -> take "an".
+_VOWEL_SOUND_WORDS = frozenset(
+    "hour hours hourly honest honestly honesty honor honour honorable honourable "
+    "heir heiress homage".split()
+)
+
+_ARTICLE_RE = None  # compiled lazily below
+
+
+def _takes_an(word: str) -> bool:
+    """Whether ``word`` should be preceded by "an" rather than "a", judged by sound."""
+    if not word:
+        return False
+    if len(word) > 1 and word.isupper():  # acronym read letter by letter
+        return word[0] in _VOWEL_SOUND_LETTERS
+    low = word.lower()
+    if low in _CONSONANT_SOUND_WORDS:
+        return False
+    if low in _VOWEL_SOUND_WORDS:
+        return True
+    return word[0] in "aeiouAEIOU"
+
+
+def normalize_english_frame(text: str) -> str:
+    """Deterministic English-frame cleanup: article agreement + whitespace.
+
+    A hosted drafter occasionally emits the wrong indefinite article in the English
+    matrix ("Write a article"). This corrects "a"/"an" to agree with the *sound* of the
+    following word -- fixing genuine errors while leaving "a user", "an HTML" and
+    "an LGBTQ" untouched -- and collapses runs of spaces/tabs. It never alters a Han
+    span (that is not an English word) and preserves the article's capitalization, so it
+    is safe to apply to every code-switched item. Idempotent.
+    """
+    import re
+
+    global _ARTICLE_RE
+    if _ARTICLE_RE is None:
+        _ARTICLE_RE = re.compile(r"\b(a|an|A|An)(\s+)([A-Za-z]+)")
+    text = re.sub(r"[ \t]{2,}", " ", text).strip()
+
+    def repl(m):
+        art, gap, word = m.group(1), m.group(2), m.group(3)
+        an = _takes_an(word)
+        capital = art[0].isupper()
+        new = ("An" if capital else "an") if an else ("A" if capital else "a")
+        return f"{new}{gap}{word}"
+
+    return _ARTICLE_RE.sub(repl, text)
 
 
 def jieba_available() -> bool:

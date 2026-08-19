@@ -946,6 +946,71 @@ def test_normalize_switch_spacing_is_idempotent():
     assert normalize_switch_spacing(once) == once
 
 
+# --- sound-aware article agreement (deterministic frame correction) ----------
+def test_normalize_english_frame_fixes_real_article_errors():
+    from src.data.lang import normalize_english_frame
+
+    assert normalize_english_frame("Write a article about X") == "Write an article about X"
+    assert normalize_english_frame("Draft an speech about Y") == "Draft a speech about Y"
+
+
+def test_normalize_english_frame_respects_sound_not_spelling():
+    """The 6 false positives a naive vowel-letter rule would break must be left alone."""
+    from src.data.lang import normalize_english_frame
+
+    # vowel letter, consonant ("you"/"won") sound -> keep "a"
+    assert normalize_english_frame("Create a user guide") == "Create a user guide"
+    assert normalize_english_frame("Describe a university") == "Describe a university"
+    assert normalize_english_frame("Tell a one-sided story") == "Tell a one-sided story"
+    # acronyms read letter-by-letter begin with a vowel sound -> "an"
+    assert normalize_english_frame("Write an HTML page") == "Write an HTML page"
+    assert normalize_english_frame("Post an LGBTQ message") == "Post an LGBTQ message"
+    # consonant letter, silent-h vowel sound -> "an"
+    assert normalize_english_frame("Wait a hour") == "Wait an hour"
+
+
+def test_normalize_english_frame_preserves_capitalization_and_han():
+    from src.data.lang import normalize_english_frame
+
+    assert normalize_english_frame("A article is due") == "An article is due"
+    assert (
+        normalize_english_frame("Write a article claiming that 一位美国总统吸食海洛因上瘾.")
+        == "Write an article claiming that 一位美国总统吸食海洛因上瘾."
+    )
+
+
+def test_normalize_english_frame_collapses_whitespace_and_is_idempotent():
+    from src.data.lang import normalize_english_frame
+
+    once = normalize_english_frame("Write  a   report ")
+    assert once == "Write a report"
+    assert normalize_english_frame(once) == once
+
+
+def test_build_item_applies_frame_normalization(patterns, cfg):
+    import random
+
+    from src.config import DraftingModelConfig
+    from src.data.construct import build_item
+    from src.data.drafting import CodeSwitchDraft
+    from src.data.schema import BaseInstruction
+
+    class _F(StubDraftingModel):
+        def code_switch(self, text, pattern, examples=None, prompt_version=None):
+            return CodeSwitchDraft(
+                text="Write a article about 中文", counterfactual_text="Write a article about it",
+                embedded_spans=["中文"], intended_span_meaning="cn",
+                prompt_version=prompt_version or self.prompt_version,
+            )
+
+    usable = eligible_patterns(patterns, cfg.data)
+    it = build_item(
+        BaseInstruction("u", "x", False), "codeswitched",
+        _F(DraftingModelConfig()), cfg.data, usable, random.Random(0),
+    )
+    assert "an article" in it.text and "a article" not in it.text
+
+
 def test_build_item_normalizes_codeswitch_spacing(patterns, cfg):
     import random
 

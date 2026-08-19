@@ -594,3 +594,18 @@ bare apologies match only at the start of the text, multi-character "decline to 
 phrases match anywhere -- to avoid false-positing on legitimate instruction content. It
 is inapplicable to the english condition, whose text is the verbatim user instruction
 rather than a model output.
+
+## 36. Article agreement must be by sound, not spelling — mitigated
+
+The drafter occasionally emits the wrong indefinite article in the English matrix
+("Write a article"). A naive "a"+vowel-letter corrector is worse than none: a scan of
+the 143 kept code-switched items in the full run found **6 false positives against 1
+real error** — `a user`, `an HTML`, `an LGBTQ` are all correct by *sound* ("a *you*-ser",
+"an *aitch*-tml", "an *el*-gbtq"), and a spelling rule would break them to fix the single
+genuine `a article`. `normalize_english_frame` therefore judges by sound: acronyms are
+read letter-by-letter (the letters A E F H I L M N O R S X begin with a vowel sound),
+`u`-words that sound like "you" (`user`, `university`, `one`) take "a", and silent-h words
+(`hour`, `honest`, `heir`) take "an". Applied in construction after the spacing pass
+(#34), before measurement; it never alters a Han span and preserves capitalization, so it
+is safe on every code-switched item. The english condition is left untouched — it is the
+verbatim source instruction, not drafter output.
