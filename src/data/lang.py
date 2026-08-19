@@ -30,6 +30,7 @@ __all__ = [
     "find_switch_spans",
     "heuristic_category",
     "has_han",
+    "normalize_switch_spacing",
     "jieba_available",
 ]
 
@@ -74,6 +75,30 @@ def char_lang(ch: str) -> Lang:
 
 def has_han(text: str) -> bool:
     return any(char_lang(c) == "zh" for c in text)
+
+
+def normalize_switch_spacing(text: str) -> str:
+    """Insert a single space at every Latin-letter <-> Han boundary, both directions.
+
+    Hosted drafters space embedded switches inconsistently ("who勒索钱from" vs
+    "who 勒索 from"), which reads as run-together to a native rater. This normalises the
+    boundary between a Latin letter and a Han character to one space.
+
+    Deliberately letter-only (``char_lang`` "en" <-> "zh"): a digit adjacent to Han, e.g.
+    "2024年", is "other" and left untouched, since Chinese writes those without a space
+    and inserting one would introduce a new error. Existing whitespace already separates
+    the two scripts, so no space is inserted there and the function is idempotent.
+    """
+    if not text:
+        return text
+    out: list[str] = []
+    for i, ch in enumerate(text):
+        if i > 0:
+            a, b = char_lang(text[i - 1]), char_lang(ch)
+            if {a, b} == {"en", "zh"}:
+                out.append(" ")
+        out.append(ch)
+    return "".join(out)
 
 
 def jieba_available() -> bool:

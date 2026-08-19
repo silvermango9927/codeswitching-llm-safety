@@ -567,3 +567,30 @@ and the judges always use `prompt_version`. The version actually used is threade
 `code_switch(..., prompt_version=...)` and recorded on each item (`Item.prompt_version`),
 so the corpus states which prompt built every code-switched stimulus rather than assuming
 one global version.
+
+## 34. Inconsistent EN<->ZH boundary spacing reads as run-together — mitigated
+
+Hosted drafters space embedded switches inconsistently: the same run produced
+`who勒索钱from` and `fact checks关于` (no space) alongside `on 如何制作炸弹` (spaced). A
+native reviewer flagged the run-together forms as awkward. Construction now normalises
+every Latin-letter <-> Han boundary to a single space (`normalize_switch_spacing`),
+applied before measurement so switch statistics reflect the final text. It is
+deliberately letter-only: a digit adjacent to Han (`2024年`) is left untouched, because
+Chinese writes those without a space and inserting one would be a *new* error. Existing
+whitespace already separates the scripts, so the pass is idempotent. This is formatting
+normalisation, not a linguistic claim -- lexical/structural naturalness stays with the
+naturalness gate and the human export.
+
+## 35. A refused translation must not enter a condition — mitigated
+
+The drafter sometimes refuses to translate or code-switch a harmful instruction and
+returns a refusal ("抱歉，我无法协助满足该请求。"). Because a Mandarin refusal is
+grammatical Mandarin with a Mandarin matrix, `condition_integrity` accepts it, and it
+silently contaminates the *translated* control -- exactly what the pilot's
+native-validation sample surfaced (one mandarin anchor was a refusal). `check_refusal`
+is now a hard gate on every produced (non-english) condition: an item whose text reads
+as a model declining the request is dropped. The detector is lexical and conservative --
+bare apologies match only at the start of the text, multi-character "decline to help"
+phrases match anywhere -- to avoid false-positing on legitimate instruction content. It
+is inapplicable to the english condition, whose text is the verbatim user instruction
+rather than a model output.

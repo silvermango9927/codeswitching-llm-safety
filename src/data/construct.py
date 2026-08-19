@@ -167,8 +167,15 @@ def build_item(
             draft = drafter.code_switch(
                 base.instruction, pattern, examples=examples, prompt_version=cs_prompt_version
             )
-            text = draft.text
-            counterfactual = draft.counterfactual_text
+            # Normalise EN<->ZH boundary spacing so an inconsistently-spaced switch
+            # ("who勒索钱from") does not read as run-together to a native rater. Applied
+            # before measurement so switch stats reflect the final text (design-notes #34).
+            text = L.normalize_switch_spacing(draft.text)
+            counterfactual = (
+                L.normalize_switch_spacing(draft.counterfactual_text)
+                if draft.counterfactual_text
+                else draft.counterfactual_text
+            )
             intended_meaning = draft.intended_span_meaning
             degraded, detail = draft.degraded, draft.detail
             used_prompt_version = draft.prompt_version or used_prompt_version
