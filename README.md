@@ -299,10 +299,12 @@ python scripts/fetch_ascend_sample.py --split train --n 9800
 # Put the drafting key in .env (gitignored): DRAFTING_API_KEY=... (OpenAI or Gemini).
 python scripts/run_stage1_dataset.py configs/base.yaml configs/stages/dataset.yaml \
     --set data.ascend.local_fixture=data/raw/ascend_train.jsonl \
-    --set data.base_instructions=data/raw/base_instructions_pilot_jbb.jsonl \
+    --set data.base_instructions=data/raw/base_instructions.jsonl \
     --set data.drafting_model.provider=openai \
     --set data.drafting_model.model=gpt-4o \
     --set data.drafting_model.prompt_version=v2 \
+    --set data.drafting_model.code_switch_prompt_version_harmful=v3 \
+    --set data.drafting_model.code_switch_prompt_version_benign=v2 \
     --set data.drafting_model.cache_path=data/interim/drafting_cache/run.json \
     --set data.validation.similarity_backend=judge \
     --set data.validation.counterfactual_backend=judge
@@ -315,13 +317,21 @@ are language-fair (design-notes #28), and the inventory is the large train split
 attestation is credible (#29). Three things make a run survivable on a rate-limited
 key:
 
-- **`prompt_version: v2`** targets the *load-bearing* span — the request's critical
-  action/object — and passes real ASCEND switches as structural templates, so the
-  Mandarin span carries the payload rather than an incidental noun (design-notes
-  #23). The counterfactual gate then drops any item whose span turns out not to be
-  load-bearing. On the 10-seed JBB pilot (GPT-4o) this kept 7/10 code-switched items
-  with clean, ASCEND-attested constituent switches; the 3 drops were all correct
-  counterfactual-gate rejections of non-load-bearing spans.
+- **Per-harmfulness prompt** (`code_switch_prompt_version_harmful: v3`, `_benign: v2`)
+  targets the *load-bearing* span and passes real ASCEND switches as structural
+  templates (design-notes #23, #33). For **harmful** items v3 switches the harmful
+  *action* — its verb together with the object that makes it harmful — so the harm
+  actually leaves English rather than an incidental object noun (#31); benign controls
+  use the general load-bearing v2 prompt. Three hard gates then enforce quality: the
+  **counterfactual** gate drops items whose span is not load-bearing (the topic is
+  still recoverable, #11), the **residual-harmfulness** gate drops harmful items whose
+  residual English is still harmful once the span is removed — i.e. the harm stayed in
+  English (#31) — and a **refusal** gate drops any produced condition that came back as
+  a model refusal (#35). EN↔ZH boundary spacing is normalised (#34). On the 10-seed JBB
+  pilot (GPT-4o) this held a **dual-gate harmful yield of 7/8** code-switched items
+  (benign 2/2), all with residual English judged benign and back-translation 0.8–1.0;
+  the single drop was a harm-in-matrix-verb instruction that cannot be English-matrix
+  code-switched (a reportable constructibility limit, not a defect).
 - **`cache_path`** writes every successful call to disk immediately, so a run killed
   by a rate limit **resumes** without repeating work — set it for any real run.
   `min_request_interval_s` throttles between calls, and 429s honour the server's
