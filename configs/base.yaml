@@ -60,6 +60,11 @@ extraction:
   # Per-condition split-half noise ceiling. 24 splits gives a confidence interval
   # on the noise floor; fewer is a limitation to report, not a tight estimate.
   n_bootstrap_splits: 24
+  # Stage-2 input dataset (frozen, validated Stage-1 kept items) and the
+  # tokenizer-only boundary report's sampling; see docs/token-positions.md.
+  dataset_path: ${paths.data_processed}/full_jbb_run/dataset_kept.jsonl
+  boundary_report_n_per_stratum: 3
+  boundary_report_window_radius: 3
 
 diagnostics:
   cosine_across_conditions: true

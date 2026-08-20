@@ -20,3 +20,9 @@ extraction:
   normalize: true
   # Per-condition split-half noise ceiling for the Stage 4 cosine comparisons.
   n_bootstrap_splits: 24
+  # Stage-2 input: the frozen, validated Stage-1 items to extract activations from.
+  dataset_path: ${paths.data_processed}/full_jbb_run/dataset_kept.jsonl
+  # Boundary report (tokenizer-only, minutes): sample per {condition x harmfulness}
+  # cell and window size (± tokens) around the seam. Not a full extraction.
+  boundary_report_n_per_stratum: 3
+  boundary_report_window_radius: 3

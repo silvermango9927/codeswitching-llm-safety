@@ -248,6 +248,16 @@ class ExtractionConfig:
     # reported as a limitation, not presented as tight.
     n_bootstrap_splits: int = 24
 
+    # Frozen Stage-1 dataset that Stage 2 reads (the kept, validated items). Point
+    # this at the run whose activations you want to extract.
+    dataset_path: str = "data/processed/full_jbb_run/dataset_kept.jsonl"
+    # Boundary report (scripts/boundary_report.py): a cheap, tokenizer-only job that
+    # resolves t_inst / t_post-inst over a small sample so the seam can be eyeballed
+    # for condition-correlated drift BEFORE any extraction. Sampled per stratum over
+    # the 3 conditions x {harmful, harmless} = 6 cells.
+    boundary_report_n_per_stratum: int = 3
+    boundary_report_window_radius: int = 3
+
 
 @dataclass
 class DraftingModelConfig:

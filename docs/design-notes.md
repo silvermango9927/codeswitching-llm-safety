@@ -609,3 +609,35 @@ read letter-by-letter (the letters A E F H I L M N O R S X begin with a vowel so
 (#34), before measurement; it never alters a Han span and preserves capitalization, so it
 is safe on every code-switched item. The english condition is left untouched — it is the
 verbatim source instruction, not drafter output.
+
+## 37. Stage 2 token-position resolver: naming, realization, and report vs. abort
+
+Three decisions taken while implementing the `t_inst` / `t_post-inst` boundary
+(docs/token-positions.md), the crux of the two-direction method.
+
+**Module name.** The spec doc and the old `src/extraction/__init__` stub referred to
+`positions.py`; the resolver ships as **`src/extraction/token_positions.py`**. Same
+contract, more searchable name. Flagged here rather than silently diverging.
+
+**Realization vs. the doc's literal steps.** The doc's resolution method describes
+tokenizing the template `prefix` and `suffix` in isolation. Doing that literally would
+re-introduce the seam-merging the doc itself warns about, because a fragment tokenized
+alone need not tokenize the same way against its neighbour. The implementation instead:
+takes `n_prefix` as the common *leading* run of the full-instruction and
+empty-instruction renders; takes the suffix ids from the empty render's tail; and
+requires those suffix ids to appear **verbatim at the end** of the full ids (the doc's
+step 4). A seam merge breaks that verbatim match and aborts. This yields the same
+`t_inst` / `t_post-inst` and enforces the same assertions A1–A6, with no per-family
+branching — the boundary is resolved generically from `apply_chat_template` + `decode`,
+so the resolver is unit-tested off-GPU against a fake ChatML tokenizer and cannot encode
+a Qwen/Yi-specific assumption the GLM-4 model exists to catch.
+
+**Report collects; extraction aborts.** The extraction run raises on the first boundary
+assertion failure, on purpose (a tokenization bug must never become a silent,
+condition-correlated selection bug). The **boundary report** (`scripts/boundary_report.py`)
+does the opposite: it *collects* failures and lists them, because its whole job is to
+show whether failures cluster in a condition. It still exits non-zero if any item tripped
+an assertion. It also loads only the tokenizer (no weights, no GPU, no forward pass) and
+prints, per condition, the decoded template suffix — which is content-independent and so
+must be byte-identical across every condition; a per-condition difference there is the
+condition-correlated seam signal, surfaced without needing to eyeball anything.
