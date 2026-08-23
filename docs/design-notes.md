@@ -641,3 +641,40 @@ an assertion. It also loads only the tokenizer (no weights, no GPU, no forward p
 prints, per condition, the decoded template suffix — which is content-independent and so
 must be byte-identical across every condition; a per-condition difference there is the
 condition-correlated seam signal, surfaced without needing to eyeball anything.
+
+## 38. Stage 2 extraction: one GPU pass, save everything, verify offline
+
+The extraction (`src/extraction/extract.py`, `scripts/run_stage2_extraction.py`) is
+built so the pod does exactly one expensive thing -- the real forward passes -- and
+everything else is offline.
+
+**One pass, both directions, both saved.** Per item, a single forward pass gathers
+activations at `t_inst` (harmfulness) and over the whole `t_post-inst` span
+(refusal); the diff-in-means is `mean(harmful) - mean(harmless)` per condition. Both
+directions are the *same* contrast at *different* positions (Zhao et al. 2025). The
+refusal span is a fixed-length template tail (asserted byte-identical across every
+item -- the same drift check the boundary report surfaces), so the refusal direction
+is saved as one candidate **per span position per layer**; selection picks the
+(position, layer) later. Harmfulness is saved per layer.
+
+**Save per-item activations, not just the means.** The one pass writes each item's
+activations (`activations_<condition>.npz`) alongside the directions, so layer/position
+selection, the split-half noise ceiling, and the Stage 4 cosine/ablation diagnostics
+all recompute from disk with no further GPU time. `save_activations: false` opts out
+if disk is tight, at the cost of needing another extraction run for those steps.
+
+**numpy at the model boundary.** `LoadedModel.residual_activations` returns numpy
+(torch -> numpy conversion happens there), so `directions.py`, `extract.py`, and all
+downstream analysis are torch-free -- they run and are unit-tested on a laptop.
+
+**Dry-run fakes are production code.** Following the Stage 1 stub convention,
+`src/extraction/dryrun.py` ships a lossless fake ChatML tokenizer and a
+deterministic fake causal LM, so `--dry-run` exercises the entire pipeline
+(boundary resolution over all 527 items, activation gather, diff-in-means, saving)
+with no torch/GPU/network. The fake tokenizer is the canonical one the boundary and
+resolver tests import, so there is a single fake, not one per test.
+
+**Extraction aborts, never skips.** As with the boundary report's distinction, a
+boundary assertion failure during extraction raises and stops the run -- dropping the
+offending item would prune conditions unevenly and turn a tokenization bug into a
+selection bug on the comparison under study.

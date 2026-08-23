@@ -258,6 +258,12 @@ class ExtractionConfig:
     boundary_report_n_per_stratum: int = 3
     boundary_report_window_radius: int = 3
 
+    # Save per-item activations (not just the class-mean directions) from the one GPU
+    # pass, so layer/position selection, the split-half noise ceiling, and the Stage 4
+    # cosine/ablation diagnostics all recompute offline with no further GPU time. Off
+    # only if disk is tight; then those steps would need another extraction run.
+    save_activations: bool = True
+
 
 @dataclass
 class DraftingModelConfig:

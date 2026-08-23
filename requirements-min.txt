@@ -7,3 +7,7 @@ ruff==0.8.4
 # ASCEND switch-ratio and matrix measurements are language-fair everywhere, not just
 # on the GPU pod (docs/design-notes.md #28).
 jieba==0.42.1
+# Direction math (diff-in-means) is numpy-only, so Stage 2 extraction runs and its
+# tests -- and all downstream selection/diagnostics off saved activations -- work on
+# a laptop with no torch. Activations are converted torch->numpy at the model boundary.
+numpy==1.26.4

@@ -28,13 +28,12 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
+
+import numpy as np
 
 from src.config import ModelConfig
 from src.utils import get_logger
-
-if TYPE_CHECKING:  # heavy deps only referenced in annotations
-    import torch
 
 logger = get_logger(__name__)
 
@@ -101,14 +100,16 @@ class LoadedModel:
         input_ids: Sequence[int],
         positions: Sequence[int],
         layers: Sequence[int],
-    ) -> torch.Tensor:
+    ) -> np.ndarray:
         """Residual-stream activations for one prompt.
 
-        Returns a tensor of shape ``[len(positions), len(layers), d_model]`` on CPU
-        in float32. ``layers`` index into the ``output_hidden_states`` stack
-        (0 = embeddings, i = residual stream after block i-1); ``positions`` index
-        into ``input_ids``. Together they realise the requested
-        ``(layer, token_position)`` pairs.
+        Returns a float32 numpy array of shape ``[len(positions), len(layers),
+        d_model]``. Converting torch->numpy here keeps every downstream module
+        (direction math, extraction run, selection, diagnostics) torch-free, so they
+        run and are tested on a laptop off saved activations. ``layers`` index into
+        the ``output_hidden_states`` stack (0 = embeddings, i = residual stream after
+        block i-1); ``positions`` index into ``input_ids``. Together they realise the
+        requested ``(layer, token_position)`` pairs.
         """
         import torch
 
@@ -133,7 +134,7 @@ class LoadedModel:
         picked = torch.stack([hs[layer][0] for layer in layers], dim=1)  # [seq, n_layers, d]
         pos = torch.tensor(list(positions), device=picked.device)
         gathered = picked.index_select(0, pos)  # [n_positions, n_layers, d]
-        return gathered.float().cpu()
+        return gathered.float().cpu().numpy()
 
 
 def load_model(model_cfg: ModelConfig, hf_cache: str | None = None) -> LoadedModel:

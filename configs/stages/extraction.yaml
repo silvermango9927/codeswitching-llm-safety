@@ -26,3 +26,5 @@ extraction:
   # cell and window size (± tokens) around the seam. Not a full extraction.
   boundary_report_n_per_stratum: 3
   boundary_report_window_radius: 3
+  # Save per-item activations so selection + diagnostics run offline (no more GPU).
+  save_activations: true

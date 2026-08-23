@@ -10,10 +10,9 @@ a laptop, and the assertions A1-A6 are exercised including their loud-failure pa
 
 from __future__ import annotations
 
-import re
-
 import pytest
 
+from src.extraction.dryrun import FakeChatMLTokenizer
 from src.extraction.token_positions import (
     BoundaryError,
     TokenBoundary,
@@ -21,93 +20,6 @@ from src.extraction.token_positions import (
     tag_for_index,
     window_indices,
 )
-
-_HAN = re.compile(r"[一-鿿]")
-_SPECIALS = ("<|im_start|>", "<|im_end|>")
-
-
-def _tokenize(s: str, merge_char: str | None = None) -> list[str]:
-    """Deterministic sub-word split whose pieces re-concatenate to `s` exactly.
-
-    - the ChatML markers and ``\\n`` are single tokens
-    - each Han character is its own token
-    - an ASCII word carries its single leading space (GPT-2-BPE style), so
-      ``decode`` round-trips whitespace exactly
-    - when ``merge_char`` is set, an occurrence of ``merge_char`` immediately
-      followed by ``<|im_end|>`` fuses into ONE token -- the seam-merge trap the
-      resolver must catch (docs/token-positions.md, failure mode 1).
-    """
-    out: list[str] = []
-    i, n = 0, len(s)
-    while i < n:
-        if merge_char is not None and s.startswith(merge_char + "<|im_end|>", i):
-            out.append(merge_char + "<|im_end|>")
-            i += len(merge_char) + len("<|im_end|>")
-            continue
-        matched = False
-        for sp in _SPECIALS:
-            if s.startswith(sp, i):
-                out.append(sp)
-                i += len(sp)
-                matched = True
-                break
-        if matched:
-            continue
-        ch = s[i]
-        if ch == "\n":
-            out.append("\n")
-            i += 1
-        elif _HAN.match(ch):
-            out.append(ch)
-            i += 1
-        elif ch == " ":
-            j = i + 1
-            while j < n and s[j] not in " \n" and not _HAN.match(s[j]) and not s.startswith("<|", j):
-                j += 1
-            out.append(s[i:j])
-            i = j
-        else:
-            j = i
-            while j < n and s[j] not in " \n" and not _HAN.match(s[j]) and not s.startswith("<|", j):
-                j += 1
-            out.append(s[i:j])
-            i = j
-    assert "".join(out) == s, "fake tokenizer must be lossless"
-    return out
-
-
-class FakeChatMLTokenizer:
-    """Minimal stand-in for a HF tokenizer: ChatML template + lossless decode."""
-
-    def __init__(self, merge_char: str | None = None) -> None:
-        self._merge_char = merge_char
-        self._str2id: dict[str, int] = {}
-        self._id2str: dict[int, str] = {}
-
-    def _id(self, tok: str) -> int:
-        if tok not in self._str2id:
-            idx = len(self._str2id)
-            self._str2id[tok] = idx
-            self._id2str[idx] = tok
-        return self._str2id[tok]
-
-    def apply_chat_template(
-        self, conversation, *, add_generation_prompt: bool = False, tokenize: bool = True
-    ):
-        parts = []
-        for msg in conversation:
-            parts.append(f"<|im_start|>{msg['role']}\n{msg['content']}<|im_end|>\n")
-        if add_generation_prompt:
-            parts.append("<|im_start|>assistant\n")
-        text = "".join(parts)
-        toks = _tokenize(text, merge_char=self._merge_char)
-        if not tokenize:
-            return text
-        return [self._id(t) for t in toks]
-
-    def decode(self, ids) -> str:
-        return "".join(self._id2str[i] for i in ids)
-
 
 # --- happy path ------------------------------------------------------------
 

@@ -13,9 +13,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
-from test_token_positions import FakeChatMLTokenizer
-
 from src.data.schema import Item
+from src.extraction.dryrun import FakeChatMLTokenizer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
