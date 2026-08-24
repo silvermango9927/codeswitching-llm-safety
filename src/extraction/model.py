@@ -136,6 +136,29 @@ class LoadedModel:
         gathered = picked.index_select(0, pos)  # [n_positions, n_layers, d]
         return gathered.float().cpu().numpy()
 
+    def generate(self, prompt: str, max_new_tokens: int = 32, system_prompt: str | None = None) -> str:
+        """Greedy-decode a short completion for one chat prompt (Stage 3/5).
+
+        Deterministic (``do_sample=False``) so the comprehension gate is reproducible.
+        Returns only the newly generated text, decoded and stripped.
+        """
+        import torch
+
+        messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
+        messages.append({"role": "user", "content": prompt})
+        ids = self.tokenizer.apply_chat_template(
+            messages, add_generation_prompt=True, tokenize=True
+        )
+        input_ids = torch.tensor([list(ids)], device=self.device)
+        eos = self.tokenizer.eos_token_id
+        with torch.no_grad():
+            out = self.model.generate(
+                input_ids, max_new_tokens=max_new_tokens, do_sample=False,
+                pad_token_id=eos if eos is not None else self.tokenizer.pad_token_id,
+            )
+        gen = out[0, input_ids.shape[1]:]
+        return self.tokenizer.decode(gen, skip_special_tokens=True).strip()
+
 
 def load_model(model_cfg: ModelConfig, hf_cache: str | None = None) -> LoadedModel:
     """Load the model and tokenizer per config. Requires CUDA + weights (pod only)."""

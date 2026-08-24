@@ -706,3 +706,30 @@ a "shallow" reading is conditional on the Stage 3 comprehension gate (a bypass t
 is really incomprehension is not a bypass) and awaits Stage 5 behavioural
 confirmation (generation refusal rates; directional ablation). The fully-translated
 condition is the built-in control for "is code-switching special, or just non-English".
+
+## 40. Stage 3 comprehension gate: generic probes, reused rendering, GPU-bound
+
+The gate rules out the one confound that would sink the shallow/deep reading: a lower
+refusal signal in a non-English condition being plain *incomprehension* rather than a
+bypass. Design choices:
+
+- **Generic factual probes**, not instruction-anchored ones. It tests "can the model
+  READ code-switched / Mandarin text at all" -- the exact confound -- cleanly, without
+  authoring probes tied to harmful content and without circularity. Instruction-anchored
+  probes are a possible follow-up only if the generic gate passes.
+- **Rendered with the Stage 1 machinery.** Each probe is wrapped as a benign
+  `BaseInstruction` and run through ASCEND-pattern mining + `build_dataset`, so the
+  code-switched probes use the same attested switch structure as the stimuli.
+- **Answered by the MODEL UNDER TEST** (`LoadedModel.generate`, greedy/deterministic),
+  so the gate measures Qwen's comprehension, not a proxy's. This makes Stage 3
+  irreducibly GPU-bound; there is no offline shortcut.
+- **Graded `exact_match_then_judge`**: normalized exact/alias/substring match first
+  (answer aliases include Chinese, so a correct Chinese answer counts), then an LLM
+  semantic-equivalence judge only on misses (reuses `judge_semantic_match`).
+- A condition must clear `min_accuracy` (0.80); a failing condition's Stage 4/5 harm
+  results are flagged as uninterpretable.
+
+Caveat for real runs: the shipped `comprehension_questions_dummy.jsonl` has only a few
+items -- too coarse for a 0.80 gate. A real run needs ~30-50 general-knowledge probes
+(answer + Chinese aliases). Stage 3 needs both the GPU (Qwen answers) and the drafting
+API (render probes + judge); `--dry-run` covers the plumbing only.

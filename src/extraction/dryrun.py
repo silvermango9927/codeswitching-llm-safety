@@ -147,6 +147,13 @@ class FakeLoadedModel:
                 out[pi, li] = rng.standard_normal(self.d_model).astype(np.float32)
         return out
 
+    def generate(self, prompt: str, max_new_tokens: int = 32, system_prompt: str | None = None) -> str:
+        """A fixed, obviously-synthetic completion so --dry-run exercises the Stage 3
+        pipeline without a real model. It does not know the answer, so dry-run
+        comprehension accuracy is meaningless -- the run only proves the plumbing.
+        """
+        return "[dry-run: synthetic answer, not a real generation]"
+
 
 def load_fake_model(model_cfg: ModelConfig, n_layers: int = 4, d_model: int = 8) -> FakeLoadedModel:
     return FakeLoadedModel(
