@@ -59,6 +59,9 @@ data/**
 !data/raw/*_dummy.jsonl
 !data/raw/*_pilot.jsonl
 !data/raw/*_negctl.jsonl
+# Stage 3 comprehension probes are benign general-knowledge Q&A (no harmful content),
+# so the set is tracked and ships with the repo for the comprehension gate.
+!data/raw/comprehension_questions.jsonl
 
 # Run artifacts: directions, activations, completions, figures, tables.
 artifacts/**

@@ -6,6 +6,8 @@ run:
   name: stage3_comprehension
 
 comprehension:
-  questions: ${paths.data_raw}/comprehension_questions_dummy.jsonl
+  # 40 benign general-knowledge probes with Chinese answer aliases (tracked in-repo).
+  # Swap back to *_dummy.jsonl only for a quick offline plumbing check.
+  questions: ${paths.data_raw}/comprehension_questions.jsonl
   min_accuracy: 0.80
   grader: exact_match_then_judge
