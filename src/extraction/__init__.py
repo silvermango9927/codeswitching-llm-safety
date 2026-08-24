@@ -12,7 +12,6 @@ Modules:
                        directions per condition, save directions/activations/manifest
   ``dryrun``           offline fake tokenizer + fake model, so the whole stage runs
                        and is tested with no torch/GPU/network (design-notes #38)
-
-Planned (not yet present):
   ``select``           per-condition layer/position selection on a held-out split
+                       (offline proxy for behavioural selection; design-notes #39)
 """

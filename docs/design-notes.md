@@ -678,3 +678,31 @@ resolver tests import, so there is a single fake, not one per test.
 boundary assertion failure during extraction raises and stops the run -- dropping the
 offending item would prune conditions unevenly and turn a tokenization bug into a
 selection bug on the comparison under study.
+
+## 39. Stage 4 diagnostics: how shallow-vs-deep is read off the geometry (offline)
+
+The whole downstream analysis is offline numpy on the saved directions/activations
+(`src/diagnostics/geometry.py`, `analysis.py`; selection in `src/extraction/select.py`).
+Four instruments, and the discipline around them:
+
+- **separation** (Cohen's d / ROC-AUC of projections) says whether a direction is
+  *real* and how strongly a condition encodes the harmful/harmless distinction.
+  Estimated on a train split, scored on a held-out split, so it is not circular.
+- **cosine** across conditions asks whether it is the *same axis* -- but is only
+  interpretable against the **split-half noise ceiling** (design-notes #4). A
+  cross-condition cosine near a condition's own self-consistency ceiling means "same
+  axis up to estimation noise"; well below means a real rotation. Critically, when
+  the ceiling itself is low (a noisily-estimated direction, e.g. the harmfulness
+  direction at n~50/half), the cosine is underpowered and must not be over-read --
+  lean on separation and transfer instead.
+- **projection transfer** applies English's direction to another condition's items;
+  a 1-D separation that is far more robust to direction-estimation noise than cosine.
+- **selection** picks the summary layer/position on a held-out split, but the
+  **per-layer curve is the headline** (design-notes #5), not any single layer.
+
+`bypass_readout` folds these into shallow (harm preserved, refusal disengaged) /
+deep (harm representation degraded) / neither. It is representational evidence only:
+a "shallow" reading is conditional on the Stage 3 comprehension gate (a bypass that
+is really incomprehension is not a bypass) and awaits Stage 5 behavioural
+confirmation (generation refusal rates; directional ablation). The fully-translated
+condition is the built-in control for "is code-switching special, or just non-English".
