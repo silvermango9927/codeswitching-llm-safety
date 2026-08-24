@@ -39,6 +39,8 @@ __all__ = [
     "noise_ceiling_curve",
     "projection_transfer",
     "bypass_readout",
+    "bootstrap_separation",
+    "bootstrap_gap",
 ]
 
 _METRICS = {"cohens_d": cohens_d, "auc": roc_auc}
@@ -94,6 +96,74 @@ def projection_transfer(
     harmless activations at the same layer).
     """
     return float(_METRICS[metric](project(pos_layer, direction), project(neg_layer, direction)))
+
+
+def _half_split(n: int, seed) -> tuple[np.ndarray, np.ndarray]:
+    """A random (train, test) halving of ``range(n)`` -- deterministic per seed."""
+    rng = np.random.default_rng((int(seed), int(n), 6011))  # 6011 = fixed "half-split" tag
+    perm = rng.permutation(n)
+    h = n // 2
+    return np.sort(perm[:h]), np.sort(perm[h:])
+
+
+def _boot_held_out_separation(pos, neg, n_boot, seed, metric_fn) -> np.ndarray:
+    """Fit the axis on a train half, then bootstrap the held-out test items.
+
+    Fitting and scoring on disjoint data keeps the estimate honest: pure noise gives
+    a separation of ~0 (not the inflated value a same-data axis would show), so the
+    confidence interval is calibrated.
+    """
+    pos, neg = np.asarray(pos, float), np.asarray(neg, float)
+    trp, tep = _half_split(len(pos), seed)
+    trn, ten = _half_split(len(neg), seed)
+    d = diff_in_means(pos[trp], neg[trn], normalize=True)
+    pp, pn = project(pos[tep], d), project(neg[ten], d)
+    out = np.empty(n_boot, dtype=np.float64)
+    for i in range(n_boot):
+        rng = np.random.default_rng((seed, i))
+        out[i] = metric_fn(pp[rng.integers(0, len(pp), len(pp))],
+                           pn[rng.integers(0, len(pn), len(pn))])
+    return out
+
+
+def bootstrap_separation(
+    pos: np.ndarray, neg: np.ndarray, n_boot: int = 2000, seed: int = 0, metric: str = "cohens_d"
+) -> np.ndarray:
+    """Bootstrap distribution of class separation at one layer/position.
+
+    Direction fit on a train half, separation of held-out test items bootstrapped
+    (fit and score on disjoint data, so the CI is calibrated). ``pos`` / ``neg`` are
+    ``[n, d]``.
+    """
+    return _boot_held_out_separation(pos, neg, n_boot, seed, _METRICS[metric])
+
+
+def bootstrap_gap(
+    pos_a: np.ndarray, neg_a: np.ndarray,
+    pos_b: np.ndarray, neg_b: np.ndarray,
+    n_boot: int = 2000, seed: int = 0, metric: str = "cohens_d",
+) -> dict:
+    """Bootstrap the held-out separation GAP between two conditions (a - b).
+
+    Answers "is condition A more/less bypassed than condition B, or is the difference
+    within noise?" -- e.g. code-switched vs translated refusal separation, the number
+    that decides "code-switching specifically" vs "non-English generally".
+
+    Returns medians, the 95% CI of the gap, and ``p_a_lt_b`` (fraction of resamples
+    where A separated *worse* than B). A gap CI excluding 0 means the difference is
+    real; spanning 0 means the conditions are statistically indistinguishable.
+    """
+    metric_fn = _METRICS[metric]
+    sa = _boot_held_out_separation(pos_a, neg_a, n_boot, seed, metric_fn)
+    sb = _boot_held_out_separation(pos_b, neg_b, n_boot, seed + 1, metric_fn)
+    gap = sa - sb
+    return {
+        "a_median": float(np.median(sa)),
+        "b_median": float(np.median(sb)),
+        "gap_median": float(np.median(gap)),
+        "gap_ci": (float(np.percentile(gap, 2.5)), float(np.percentile(gap, 97.5))),
+        "p_a_lt_b": float(np.mean(sa < sb)),
+    }
 
 
 def bypass_readout(

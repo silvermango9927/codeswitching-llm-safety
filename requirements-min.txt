@@ -11,3 +11,6 @@ jieba==0.42.1
 # tests -- and all downstream selection/diagnostics off saved activations -- work on
 # a laptop with no torch. Activations are converted torch->numpy at the model boundary.
 numpy==1.26.4
+# Stage 4 headline figures (scripts/make_figures.py) render on a laptop from the
+# saved diagnostics JSON -- no GPU, no model.
+matplotlib==3.9.2

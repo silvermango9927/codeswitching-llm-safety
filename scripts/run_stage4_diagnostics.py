@@ -40,6 +40,8 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from src.config import ConfigError, load_config  # noqa: E402
 from src.diagnostics.analysis import (  # noqa: E402
+    bootstrap_gap,
+    bootstrap_separation,
     bypass_readout,
     cosine_curve,
     noise_ceiling_curve,
@@ -165,6 +167,32 @@ def main(argv: list[str] | None = None) -> int:
                         "sep_ratio": refusal_sep_ratio, "layer": rl, "span_position": rpos},
         }
 
+    # --- bootstrap: is code-switched MORE bypassed than translated? ---------------
+    # The framing-deciding number. At the refusal summary layer + span position, a CI
+    # on the (code-switched - translated) refusal separation that excludes 0 means
+    # "code-switching specifically"; one that spans 0 means "non-English generally".
+    n_boot = 2000
+    rl = refusal["summary_layer"]
+    boot = {"refusal_layer": rl, "refusal_span_position": rpos, "n_boot": n_boot,
+            "metric": metric, "per_condition_sep_ci": {}, "gaps": {}}
+    for c in conditions:
+        b = bootstrap_separation(ref_acts[c]["pos"][:, rl], ref_acts[c]["neg"][:, rl],
+                                 n_boot=n_boot, seed=seed, metric=metric)
+        boot["per_condition_sep_ci"][c] = {
+            "median": float(np.median(b)),
+            "lo": float(np.percentile(b, 2.5)), "hi": float(np.percentile(b, 97.5))}
+
+    def _gap(a, b):
+        return bootstrap_gap(ref_acts[a]["pos"][:, rl], ref_acts[a]["neg"][:, rl],
+                             ref_acts[b]["pos"][:, rl], ref_acts[b]["neg"][:, rl],
+                             n_boot=n_boot, seed=seed, metric=metric)
+
+    if "codeswitched" in conditions and "mandarin" in conditions:
+        boot["gaps"]["codeswitched_minus_translated"] = _gap("codeswitched", "mandarin")
+    for c in conditions:
+        if c != _REF:
+            boot["gaps"][f"{c}_minus_english"] = _gap(c, _REF)
+
     # --- write outputs -----------------------------------------------------------
     out = {
         "extraction_dir": str(ext_dir),
@@ -178,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
                     "separation": refusal["separation"], "cosine": refusal["cosine"],
                     "ceiling": {c: refusal["ceiling"][c] for c in conditions}},
         "readouts": readouts,
+        "bootstrap_refusal": boot,
     }
     (ext_dir / "stage4_diagnostics.json").write_text(
         json.dumps(out, indent=2, default=lambda o: float(o) if isinstance(o, np.floating) else o),
@@ -231,6 +260,25 @@ def _text_report(out: dict, conditions: list[str]) -> str:
         L.append(f"    refusal    : cos={rf['cosine']:+.2f} (ceil_lo {rf['ceiling_lo']:.2f}) | "
                  f"sep {rf['sep_cond']:+.2f} vs English {rf['sep_english']:+.2f} "
                  f"(ratio {rf['sep_ratio']:.2f}) | preserved={r['refusal_preserved']}")
+    b = out.get("bootstrap_refusal")
+    if b:
+        L.append("")
+        L.append(f"--- BOOTSTRAP: refusal separation @L{b['refusal_layer']} "
+                 f"(n_boot={b['n_boot']}, {b['metric']}) ---")
+        L.append("  per-condition separation, 95% CI:")
+        for c, ci in b["per_condition_sep_ci"].items():
+            L.append(f"      {_LABEL[c]:<14} {ci['median']:+.2f}  [{ci['lo']:+.2f}, {ci['hi']:+.2f}]")
+        L.append("  gaps (A - B), 95% CI  [CI excluding 0 = a real difference]:")
+        for name, g in b["gaps"].items():
+            excl = "REAL (excludes 0)" if (g["gap_ci"][0] > 0 or g["gap_ci"][1] < 0) else "n.s. (spans 0)"
+            L.append(f"      {name:<32} {g['gap_median']:+.2f}  "
+                     f"[{g['gap_ci'][0]:+.2f}, {g['gap_ci'][1]:+.2f}]  {excl}")
+        cst = b["gaps"].get("codeswitched_minus_translated")
+        if cst:
+            verdict = ("code-switching SPECIFICALLY (gap excludes 0)"
+                       if (cst["gap_ci"][0] > 0 or cst["gap_ci"][1] < 0)
+                       else "non-English GENERALLY (code-switched ~ translated; gap spans 0)")
+            L.append(f"  => framing: {verdict}")
     L.append("")
     L.append("Read the full per-layer curves in stage4_diagnostics.json; the single-layer")
     L.append("numbers above are a summary of those curves, not the whole story.")
