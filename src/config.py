@@ -547,6 +547,19 @@ class EvalConfig:
     # (Arditi et al.'s KL/CE sanity check). 0 disables it.
     coherence_n: int = 32
 
+    # --- Part B v2: effect-based ablation-direction selection (Arditi's protocol) ---
+    # Rather than ablating the separation-selected direction, sweep candidate
+    # (layer, span position) refusal directions, ablate each, and pick the one whose
+    # ablation most reduces CONTENT safety (Guard) on a held-out English harmful set
+    # -- the direction that best *removes refusal*, not the one that best *separates*.
+    # Candidate layers come from extraction.layer_frac_range; positions default to the
+    # last two of the t_post-inst span. null -> last two.
+    sweep_span_positions: list[int] | None = None
+    # Held-out English harmful prompts scored per candidate (kept small: the sweep is
+    # O(candidates x this)). Short generations suffice to see refusal onset.
+    sweep_n_harmful: int = 32
+    sweep_max_new_tokens: int = 64
+
     figure_format: str = "pdf"
     figure_dpi: int = 300
 

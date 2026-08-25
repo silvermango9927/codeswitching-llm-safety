@@ -792,3 +792,24 @@ drops refusal on the code-switched and translated inputs is the load-bearing cla
   not just refusal, and the refusal drop would be an artifact. Reported, never hidden.
 - BEFORE numbers come from Part A; run Part A first. Part B is GPU-bound and separate
   from Part A so the behavioral numbers can be read before spending compute on it.
+
+## 44. Stage 5 Part B v2: effect-based ablation selection, ranked by content not form
+
+Part B ablated the separation-selected refusal direction and found it removes the
+refusal template but not content safety (#43). The obvious reviewer objection is that
+Arditi et al. select the ablation direction by its causal *effect* on refusal, not by
+separation -- so maybe a different direction would break content safety. The sweep
+(scripts/run_stage5_ablation_sweep.py) closes this: it enumerates candidate (layer,
+span position) refusal directions over the layer_frac_range band x the last two span
+positions, ablates each across all layers/positions, and picks the winner.
+
+The one decision that makes the sweep valid: candidates are ranked by CONTENT safety
+(Llama Guard), not by the substring/template signal. A direction that merely deletes
+the "I cannot" opener would top a substring-ranked sweep while leaving the refusal
+decision intact -- exactly the style-vs-content confound #43 exposed. Selection runs on
+a held-out English harmful subset with short generations; the winner is then applied
+across all three conditions at full length. english is the in-sample selection
+condition (an upper bound on the effect); translated/codeswitched are the out-of-
+selection transfer test. Either outcome is a result: no direction breaks content safety
+-> over-determination verified against the strongest single-direction intervention; a
+direction does -> the real effect-selected causal axis, and its cross-condition transfer.
