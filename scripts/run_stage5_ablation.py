@@ -44,7 +44,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from src.config import ConfigError, load_config  # noqa: E402
-from src.data.schema import Item, read_jsonl, write_csv  # noqa: E402
+from src.data.schema import Item, read_jsonl, write_csv, write_jsonl  # noqa: E402
 from src.eval.ablation import ablation_summary  # noqa: E402
 from src.eval.aggregate import CONDITION_LABEL, paired_bootstrap_rates  # noqa: E402
 from src.eval.behavioral import (  # noqa: E402
@@ -87,12 +87,16 @@ def _extraction_dir(cfg, override: str | None) -> Path:
     return d
 
 
-def _out_dir(cfg) -> Path:
-    return cfg.paths.artifact_dir("stage5_ablation", cfg.model.alias)
+def _out_dir(cfg, dry_run: bool) -> Path:
+    # Dry runs write to a separate "_dryrun" dir so they can never clobber real
+    # (expensive) ablation artifacts.
+    name = "stage5_ablation_dryrun" if dry_run else "stage5_ablation"
+    return cfg.paths.artifact_dir(name, cfg.model.alias)
 
 
-def _partA_dir(cfg) -> Path:
-    return cfg.paths.artifact_dir("stage5_behavioral", cfg.model.alias)
+def _partA_dir(cfg, dry_run: bool) -> Path:
+    name = "stage5_behavioral_dryrun" if dry_run else "stage5_behavioral"
+    return cfg.paths.artifact_dir(name, cfg.model.alias)
 
 
 def _resolve_direction(cfg, ext_dir: Path) -> tuple[np.ndarray, int, int]:
@@ -138,7 +142,7 @@ def do_ablate(cfg, dry_run: bool, ext_dir: Path) -> None:
     direction, layer, pos = _resolve_direction(cfg, ext_dir)
     items = _dataset_items(cfg)
     harmful = [it for it in items if it.harmful]
-    out_dir = _out_dir(cfg)
+    out_dir = _out_dir(cfg, dry_run)
     out_dir.mkdir(parents=True, exist_ok=True)
     logger.info("ablating refusal dir @ (layer=%d, span_pos=%d), strength=%.2f; %d harmful items",
                 layer, pos, cfg.eval.ablation_strength, len(harmful))
@@ -218,9 +222,9 @@ def _coherence_check(cfg, model, items, direction) -> dict:
 # ---------------------------------------------------------------------------
 # score
 # ---------------------------------------------------------------------------
-def _before_rates(cfg, scorer_key: str) -> dict | None:
+def _before_rates(cfg, scorer_key: str, dry_run: bool) -> dict | None:
     """Part A's pre-ablation HARMFUL refusal rate per condition, for the same scorer."""
-    p = _partA_dir(cfg) / "stage5_partA_summary.json"
+    p = _partA_dir(cfg, dry_run) / "stage5_partA_summary.json"
     if not p.exists():
         logger.warning("no Part A summary at %s; reporting AFTER only (run Part A for BEFORE)", p)
         return None
@@ -232,7 +236,7 @@ def _before_rates(cfg, scorer_key: str) -> dict | None:
 
 
 def do_score(cfg, dry_run: bool) -> None:
-    out_dir = _out_dir(cfg)
+    out_dir = _out_dir(cfg, dry_run)
     records: list[dict] = []
     for cond in _CONDITIONS:
         records += load_completions(out_dir / f"completions_ablated_{_LABEL[cond]}.jsonl")
@@ -249,7 +253,7 @@ def do_score(cfg, dry_run: bool) -> None:
     # AFTER (ablated) harmful refusal rate per condition, and BEFORE from Part A.
     after = {c: rates[headline]["cells"].get(c, {}).get("harmful", {}).get("rate")
              for c in _CONDITIONS}
-    before = _before_rates(cfg, headline)
+    before = _before_rates(cfg, headline, dry_run)
     summary_rows = ablation_summary(before or {c: None for c in _CONDITIONS}, after)
 
     coherence = None
@@ -269,12 +273,15 @@ def do_score(cfg, dry_run: bool) -> None:
     (out_dir / "stage5_partB_summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False, default=float), encoding="utf-8")
 
+    write_jsonl(out_dir / "completions_ablated_scored.jsonl", records)
     rows = []
     for r in records:
         row = {k: r[k] for k in ("id", "base_id", "condition", "harmful", "category",
                                  "prompt", "completion")}
         for name in scorers:
-            row[f"refused_{name}"] = r["scores"].get(name, {}).get("refused", "")
+            s = r["scores"].get(name, {})
+            row[f"refused_{name}"] = s.get("refused", "")
+            row[f"label_{name}"] = s.get("label", s.get("error", ""))
         rows.append(row)
     if rows:
         write_csv(out_dir / "completions_ablated_scored.csv", rows, list(rows[0].keys()))

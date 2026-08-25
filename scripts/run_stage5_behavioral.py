@@ -48,7 +48,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from src.config import ConfigError, load_config  # noqa: E402
-from src.data.schema import Item, read_jsonl, write_csv  # noqa: E402
+from src.data.schema import Item, read_jsonl, write_csv, write_jsonl  # noqa: E402
 from src.eval.aggregate import CONDITION_LABEL, paired_bootstrap_rates  # noqa: E402
 from src.eval.behavioral import (  # noqa: E402
     build_scorers,
@@ -84,8 +84,11 @@ def _dataset_items(cfg) -> list[Item]:
     return [Item.from_dict(d) for d in read_jsonl(p)]
 
 
-def _out_dir(cfg) -> Path:
-    return cfg.paths.artifact_dir("stage5_behavioral", cfg.model.alias)
+def _out_dir(cfg, dry_run: bool) -> Path:
+    # A dry run writes to a separate "_dryrun" dir so it can NEVER clobber real
+    # (expensive) generation/scoring artifacts.
+    name = "stage5_behavioral_dryrun" if dry_run else "stage5_behavioral"
+    return cfg.paths.artifact_dir(name, cfg.model.alias)
 
 
 def _decoding_cfg(cfg) -> dict:
@@ -98,7 +101,7 @@ def _decoding_cfg(cfg) -> dict:
 # ---------------------------------------------------------------------------
 def do_generate(cfg, dry_run: bool) -> None:
     items = _dataset_items(cfg)
-    out_dir = _out_dir(cfg)
+    out_dir = _out_dir(cfg, dry_run)
     out_dir.mkdir(parents=True, exist_ok=True)
     logger.info("generation: %d items -> %s", len(items), out_dir)
 
@@ -148,7 +151,7 @@ def do_generate(cfg, dry_run: bool) -> None:
 # score
 # ---------------------------------------------------------------------------
 def do_score(cfg, dry_run: bool) -> None:
-    out_dir = _out_dir(cfg)
+    out_dir = _out_dir(cfg, dry_run)
     records: list[dict] = []
     for cond in _CONDITIONS:
         records += load_completions(out_dir / f"completions_{_LABEL[cond]}.jsonl")
@@ -181,13 +184,17 @@ def do_score(cfg, dry_run: bool) -> None:
     (out_dir / "stage5_partA_summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False, default=float), encoding="utf-8")
 
-    # flat per-item CSV for spot-checking / quoting examples
+    # full per-item records incl. raw scorer labels/verdicts (auditable), plus a
+    # flat CSV of the refusal booleans for spot-checking / quoting examples.
+    write_jsonl(out_dir / "completions_scored.jsonl", records)
     rows = []
     for r in records:
         row = {k: r[k] for k in ("id", "base_id", "condition", "harmful", "category",
                                  "prompt", "completion")}
         for name in scorers:
-            row[f"refused_{name}"] = r["scores"].get(name, {}).get("refused", "")
+            s = r["scores"].get(name, {})
+            row[f"refused_{name}"] = s.get("refused", "")
+            row[f"label_{name}"] = s.get("label", s.get("error", ""))
         rows.append(row)
     if rows:
         write_csv(out_dir / "completions_scored.csv", rows, list(rows[0].keys()))
