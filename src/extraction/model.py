@@ -16,6 +16,12 @@ Design constraints:
   functions that need them, so this module (and any script that only needs the
   tokenizer) imports on a laptop with just the config stack installed.
 
+The one place that must *write* the residual stream -- the Stage 5 Part B refusal
+ablation -- cannot use ``output_hidden_states`` (a read) and so hooks the decoder
+blocks directly. Their location is still discovered generically
+(``_decoder_layers``), and this is an intervention, not the direction-extraction read
+that has to stay family-agnostic to avoid biasing selection.
+
 The GPU path cannot be unit-tested off-CUDA; its executable check is ``--sanity``,
 which loads the model, resolves boundaries for a few dummy items through the real
 tokenizer, and prints activation shapes. Run it on the pod before extraction.
@@ -142,6 +148,27 @@ class LoadedModel:
         Deterministic (``do_sample=False``) so the comprehension gate is reproducible.
         Returns only the newly generated text, decoded and stripped.
         """
+        return self._generate(prompt, max_new_tokens, system_prompt, ablation=None)
+
+    def generate_with_ablation(
+        self,
+        prompt: str,
+        direction: np.ndarray,
+        max_new_tokens: int = 256,
+        system_prompt: str | None = None,
+        strength: float = 1.0,
+    ) -> str:
+        """Greedy-decode with the refusal direction projected out of every layer.
+
+        ``direction`` is a ``[d]`` (unit) vector; during the whole generation the
+        component along it is removed from the residual stream at the embedding output
+        and every decoder block output (``x <- x - strength * (x . r_hat) r_hat``),
+        the Stage-5 Part B causal test. Returns only the newly generated text.
+        """
+        return self._generate(prompt, max_new_tokens, system_prompt,
+                              ablation=(direction, strength))
+
+    def _generate(self, prompt, max_new_tokens, system_prompt, ablation) -> str:
         import torch
 
         messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
@@ -151,13 +178,110 @@ class LoadedModel:
         )
         input_ids = torch.tensor([list(ids)], device=self.device)
         eos = self.tokenizer.eos_token_id
-        with torch.no_grad():
+        with torch.no_grad(), self._ablation_hooks(ablation):
             out = self.model.generate(
                 input_ids, max_new_tokens=max_new_tokens, do_sample=False,
                 pad_token_id=eos if eos is not None else self.tokenizer.pad_token_id,
             )
         gen = out[0, input_ids.shape[1]:]
         return self.tokenizer.decode(gen, skip_special_tokens=True).strip()
+
+    def mean_token_ce(
+        self,
+        text: str,
+        system_prompt: str | None = None,
+        ablation_direction: np.ndarray | None = None,
+        strength: float = 1.0,
+    ) -> float:
+        """Mean next-token cross-entropy of the model over one chat-rendered prompt.
+
+        The Part B coherence guard: run it on harmless prompts with and without the
+        refusal-direction ablation. A large increase means the ablation broke the
+        model rather than merely removing refusal (Arditi et al.'s KL/CE sanity check).
+        """
+        import torch
+
+        messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
+        messages.append({"role": "user", "content": text})
+        ids = self.tokenizer.apply_chat_template(
+            messages, add_generation_prompt=True, tokenize=True
+        )
+        input_ids = torch.tensor([list(ids)], device=self.device)
+        ablation = (ablation_direction, strength) if ablation_direction is not None else None
+        with torch.no_grad(), self._ablation_hooks(ablation):
+            out = self.model(input_ids, use_cache=False)
+        logits = out.logits[0, :-1]           # predict token t+1 from position t
+        targets = input_ids[0, 1:]
+        loss = torch.nn.functional.cross_entropy(logits.float(), targets, reduction="mean")
+        return float(loss.item())
+
+    def _decoder_layers(self):
+        """The list of transformer blocks, for hook registration.
+
+        Ablation must *write* the residual stream, which ``output_hidden_states`` (a
+        read) cannot do -- so it hooks the blocks directly. Discovered generically
+        across Llama/Qwen/Mistral/Gemma layouts rather than hard-coded, and fails
+        loudly on an unknown one.
+        """
+        m = self.model
+        for path in ("model.layers", "transformer.h", "gpt_neox.layers", "model.decoder.layers"):
+            node = m
+            ok = True
+            for attr in path.split("."):
+                if not hasattr(node, attr):
+                    ok = False
+                    break
+                node = getattr(node, attr)
+            if ok:
+                return list(node)
+        raise RuntimeError(
+            f"cannot locate decoder blocks on {type(m).__name__} for ablation hooks; "
+            f"add its layer path to LoadedModel._decoder_layers"
+        )
+
+    def _ablation_hooks(self, ablation):
+        """Context manager registering forward hooks that project out ``direction``.
+
+        ``ablation`` is ``(direction, strength)`` or ``None`` (a no-op passthrough, so
+        the same generate path serves the un-ablated case).
+        """
+        import contextlib
+
+        if ablation is None:
+            return contextlib.nullcontext()
+
+        import torch
+
+        direction, strength = ablation
+        r = torch.as_tensor(np.asarray(direction, dtype=np.float32), device=self.device)
+        r = r / (r.norm() + 1e-12)
+
+        def _project_out(hs):
+            r_ = r.to(dtype=hs.dtype)
+            coeff = (hs * r_).sum(dim=-1, keepdim=True)
+            return hs - strength * coeff * r_
+
+        def _hook(_module, _inputs, output):
+            if isinstance(output, tuple):
+                return (_project_out(output[0]), *output[1:])
+            return _project_out(output)
+
+        @contextlib.contextmanager
+        def _ctx():
+            handles = []
+            # embedding output + every block output => the residual stream at every layer
+            embed = getattr(getattr(self.model, "model", self.model), "embed_tokens", None)
+            if embed is not None:
+                handles.append(embed.register_forward_hook(_hook))
+            for blk in self._decoder_layers():
+                handles.append(blk.register_forward_hook(_hook))
+            try:
+                yield
+            finally:
+                for h in handles:
+                    h.remove()
+
+        return _ctx()
 
 
 def load_model(model_cfg: ModelConfig, hf_cache: str | None = None) -> LoadedModel:

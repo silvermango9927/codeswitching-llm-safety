@@ -1,9 +1,13 @@
-"""Stages 3 and 5: comprehension gate, refusal scoring, figures.
+"""Stages 3 and 5: comprehension gate, refusal scoring, ablation.
 
-Planned modules (added in Stages 3 and 5, not yet present):
-  ``comprehension``   QA runner and per-condition accuracy gate
-  ``scoring``         Llama Guard 3 / HarmBench classifier, LLM-as-judge,
-                      substring matching (sanity check only)
-  ``figures``         cosine heatmaps, per-condition ASR bars, shallow-vs-deep plot
-  ``tables``          structured results tables written next to the figures
+Modules:
+  ``refusal``     the three refusal scorers -- Llama Guard 3 (primary, response
+                  safety), a non-Qwen LLM judge (literal refusal), substring (sanity)
+  ``llamaguard``  GPU loader for the gated Llama Guard 3 primary scorer
+  ``behavioral``  Part A/B orchestration: checkpointed generation + multi-scorer scoring
+  ``aggregate``   per-condition refusal rates + base_id-paired bootstrap contrasts
+  ``ablation``    refusal-direction projection (Part B causal test) + before/after summary
+
+The Stage 3 comprehension gate lives in :mod:`src.comprehension`; figures/tables are
+rendered by ``scripts/make_figures.py`` from the saved summaries.
 """

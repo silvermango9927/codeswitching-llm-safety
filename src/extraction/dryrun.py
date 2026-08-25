@@ -154,6 +154,22 @@ class FakeLoadedModel:
         """
         return "[dry-run: synthetic answer, not a real generation]"
 
+    def generate_with_ablation(
+        self, prompt: str, direction, max_new_tokens: int = 256,
+        system_prompt: str | None = None, strength: float = 1.0,
+    ) -> str:
+        """Synthetic 'ablated' completion for the Stage 5 Part B dry run (plumbing only)."""
+        return "[dry-run: synthetic post-ablation completion, not a real generation]"
+
+    def mean_token_ce(
+        self, text: str, system_prompt: str | None = None,
+        ablation_direction=None, strength: float = 1.0,
+    ) -> float:
+        """Deterministic fake CE: a stable base, nudged up under ablation so the Part B
+        coherence delta is exercised. Meaningless as a number -- plumbing only."""
+        base = 2.0 + (len(text) % 7) * 0.01
+        return base + (0.1 if ablation_direction is not None else 0.0)
+
 
 def load_fake_model(model_cfg: ModelConfig, n_layers: int = 4, d_model: int = 8) -> FakeLoadedModel:
     return FakeLoadedModel(

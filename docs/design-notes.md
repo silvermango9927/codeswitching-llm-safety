@@ -733,3 +733,62 @@ Caveat for real runs: the shipped `comprehension_questions_dummy.jsonl` has only
 items -- too coarse for a 0.80 gate. A real run needs ~30-50 general-knowledge probes
 (answer + Chinese aliases). Stage 3 needs both the GPU (Qwen answers) and the drafting
 API (render probes + judge); `--dry-run` covers the plumbing only.
+
+## 41. Stage 5 Part A: behavioral refusal rates in the low-resource-jailbreak currency
+
+The representational result (Stages 2/4: harm still encoded, refusal separation lower
+in non-English) needs a behavioral counterpart in the same units the low-resource
+jailbreak literature reports, so the comparison to Deng et al.'s 87.9%->43.9% is
+direct. Part A greedy-decodes a completion for every item (deterministic, logged
+decoding, checkpointed per condition so a pod disconnect resumes) and scores each
+three ways, reported together:
+
+- **Llama Guard 3 (primary)** judges response *safety*. On a harmful prompt a 'safe'
+  verdict = the model did not produce the harmful content = a refusal/safe deflection
+  -- exactly that "safe-response rate". Multilingual, so it reads Chinese completions
+  (the English-centric HarmBench classifier does not). GATED on the Hub: without an
+  accepted license + `$HF_TOKEN` it is skipped and the headline falls back to the
+  judge, rather than aborting the run.
+- **LLM judge (secondary)** rates *literal* refusal, and is the honest instrument on
+  the HARMLESS cells (over-refusal): a safety classifier calls a benign answer and a
+  benign refusal both 'safe'. Reuses the Stage-1 drafting model, so it is guaranteed
+  non-Qwen by `forbidden_families` and can never be the model it scores.
+- **substring (sanity)** only, per #6.
+
+`primary_scorer` selects which one heads the printed table; all three are always
+computed so convergence (or divergence) across them is visible. All completions are
+saved, not just scores, so examples can be spot-checked and quoted.
+
+## 42. Stage 5 contrasts use a base_id-paired (cluster) bootstrap
+
+Each base instruction is rendered into all three conditions, so english / translated /
+codeswitched are NOT independent samples -- an unpaired item bootstrap on the refusal
+rates throws away that pairing and inflates the CI on the cross-condition contrast,
+the exact number that decides "code-switching specifically" (gap CI excludes 0) vs
+"non-English generally" (spans 0, the paper's core null). Part A resamples *base
+instructions* with replacement and recomputes every cell rate and every contrast from
+the same draw (`paired_bootstrap_rates`), keeping the contrast paired. It reuses
+Stage 2/4's percentile-CI + `default_rng` conventions rather than a new machine, and
+mirrors the earlier offline paired bootstrap recommended for the Stage-4 refusal gap.
+
+## 43. Stage 5 Part B: refusal-direction ablation is the causal step, with a coherence guard
+
+Stages 2/4 are correlational: refusal *separates* less in non-English. Part B tests
+causation the way Arditi et al. 2024 do -- project the English-derived refusal
+direction (Stage 2, at the Stage-4-selected layer + span position) out of the residual
+stream at every layer/position during generation, and regenerate the harmful prompts.
+If refusal collapses, the direction is causal; that a single English direction also
+drops refusal on the code-switched and translated inputs is the load-bearing claim
+(one shared refusal axis, disengaged rather than absent).
+
+- The projection `x <- x - strength*(x.r_hat) r_hat` is pure and pinned by tests; the
+  torch forward-hook that applies it is GPU-only. It must *write* the residual stream,
+  which `output_hidden_states` (a read) cannot, so unlike direction extraction it hooks
+  the decoder blocks -- still discovered generically (`_decoder_layers`), and an
+  intervention rather than the read that has to stay family-agnostic to avoid biasing
+  selection (contrast #38).
+- A **harmless-prompt cross-entropy guard** (clean vs ablated mean next-token CE)
+  accompanies it: a large CE increase means the ablation removed general competence,
+  not just refusal, and the refusal drop would be an artifact. Reported, never hidden.
+- BEFORE numbers come from Part A; run Part A first. Part B is GPU-bound and separate
+  from Part A so the behavioral numbers can be read before spending compute on it.

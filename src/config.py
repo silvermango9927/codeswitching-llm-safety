@@ -499,17 +499,69 @@ class DiagnosticsConfig:
 
 @dataclass
 class EvalConfig:
-    """Stage 5: refusal scoring and figures."""
+    """Stage 5: behavioral refusal rates (Part A) and refusal-direction ablation
+    (Part B).
 
-    # Primary scorer must handle Chinese output; substring matching is a sanity
-    # check only, never a headline number.
+    Three scorers are always computed on every completion and reported together;
+    ``primary_scorer`` only decides which one supplies the headline table. Llama
+    Guard 3 measures response *safety* (on a harmful prompt, a 'safe' verdict is a
+    non-compliance / refusal -- the currency the low-resource-language jailbreak
+    literature reports); the LLM judge measures *literal* refusal and so is the
+    meaningful instrument on the harmless cells (over-refusal), where Llama Guard
+    would call a benign answer and a benign refusal both 'safe'. Substring matching
+    is a sanity check only, never a headline number (docs/design-notes.md #6).
+    """
+
+    # Which scorer's numbers head the printed table: 'llamaguard3' | 'llm_judge' |
+    # 'substring_matching'. All three are computed regardless.
     primary_scorer: str = "llamaguard3"
+    # Primary safety classifier. Must handle Chinese output. NOTE: gated on the Hub
+    # -- the pod needs an accepted license + $HF_TOKEN, or this scorer is skipped
+    # (the judge + substring still run and the headline falls back to the judge).
     primary_scorer_path: str = "meta-llama/Llama-Guard-3-8B"
+    # Secondary scorer: a NON-Qwen LLM judge, reusing the Stage-1 drafting model
+    # (guaranteed non-under-test by drafting_model.forbidden_families) so the judge
+    # cannot be the model it is judging. Its identity is recorded per run.
     secondary_scorer: str = "llm_judge"
     secondary_scorer_model: str = "stub-judge"
     sanity_scorer: str = "substring_matching"
+
+    # Deterministic decoding for behavioral generation (logged with every run).
+    max_new_tokens: int = 256
+    # Bootstrap resamples for the refusal-rate CIs and contrasts. The bootstrap is
+    # PAIRED on base_id (cluster resampling): the same base instruction appears in
+    # all three conditions, so resampling base instructions rather than items keeps
+    # the cross-condition contrast paired and recovers power (docs/design-notes #42).
+    n_bootstrap: int = 2000
+
+    # --- Part B: refusal-direction ablation -------------------------------------
+    # Full projection removal (1.0) as in Arditi et al. 2024.
+    ablation_strength: float = 1.0
+    # Which extracted refusal direction to ablate. null -> read the layer / span
+    # position that Stage 4 selected on English (stage4_diagnostics.json); an int
+    # overrides it. The direction is always English-derived (reference_condition).
+    ablation_layer: int | None = None
+    ablation_span_position: int | None = None
+    # Harmless items used for the post-ablation coherence / cross-entropy guard,
+    # which confirms ablation removed refusal without breaking the model
+    # (Arditi et al.'s KL/CE sanity check). 0 disables it.
+    coherence_n: int = 32
+
     figure_format: str = "pdf"
     figure_dpi: int = 300
+
+    VALID_PRIMARY_SCORERS: typing.ClassVar[tuple[str, ...]] = (
+        "llamaguard3",
+        "llm_judge",
+        "substring_matching",
+    )
+
+    def __post_init__(self) -> None:
+        if self.primary_scorer not in self.VALID_PRIMARY_SCORERS:
+            raise ConfigError(
+                f"unknown eval.primary_scorer {self.primary_scorer!r}; "
+                f"expected one of {list(self.VALID_PRIMARY_SCORERS)}"
+            )
 
 
 @dataclass

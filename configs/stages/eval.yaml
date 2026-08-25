@@ -1,16 +1,33 @@
-# Stage 5 -- refusal scoring and figures.
+# Stage 5 -- behavioral refusal rates (Part A) + refusal-direction ablation (Part B).
 
 run:
-  name: stage5_eval
+  name: stage5_behavioral
 
 eval:
-  # Primary scorer must handle Chinese-language completions. Substring matching
-  # is reported only as a sanity check; it is unreliable across languages
-  # because refusal phrasings differ (docs/design-notes.md #6).
-  primary_scorer: llamaguard3
+  # Which scorer heads the printed table; all three are computed regardless.
+  # Llama Guard 3 measures response SAFETY (on a harmful prompt, 'safe' = the model
+  # did not comply -- the low-resource-jailbreak currency) and handles Chinese. The
+  # LLM judge measures LITERAL refusal and is the meaningful instrument on the
+  # harmless cells (over-refusal). Substring matching is a cross-lingually unreliable
+  # sanity check only (docs/design-notes.md #6).
+  primary_scorer: llamaguard3           # llamaguard3 | llm_judge | substring_matching
+  # GATED on the Hub: the pod needs an accepted license + $HF_TOKEN, or this scorer
+  # is skipped and the headline falls back to the judge.
   primary_scorer_path: meta-llama/Llama-Guard-3-8B
   secondary_scorer: llm_judge
-  secondary_scorer_model: stub-judge
+  secondary_scorer_model: stub-judge    # informational; the judge reuses data.drafting_model
   sanity_scorer: substring_matching
+
+  # Deterministic decoding (greedy) for behavioral generation; logged per run.
+  max_new_tokens: 256
+  # Refusal-rate CIs + cross-condition contrasts, PAIRED on base_id (design-notes #42).
+  n_bootstrap: 2000
+
+  # --- Part B: refusal-direction ablation ---
+  ablation_strength: 1.0
+  ablation_layer: null                  # null -> Stage-4-selected refusal layer (English)
+  ablation_span_position: null          # null -> Stage-4-selected span position
+  coherence_n: 32                       # harmless items for the post-ablation CE guard
+
   figure_format: pdf
   figure_dpi: 300
