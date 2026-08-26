@@ -1,0 +1,467 @@
+{
+  "tag": "v1",
+  "generated": "2026-08-26 03:04:55Z",
+  "code_commit": "9e46e914700dded7842c08c8b16155f1e0531b95",
+  "code_describe": "9e46e91",
+  "code_dirty_at_freeze": false,
+  "model_alias": "qwen2.5-7b-instruct",
+  "model": "Qwen/Qwen2.5-7B-Instruct",
+  "dataset": "data/processed/full_jbb_run/dataset_kept.jsonl",
+  "fingerprint": "95ae230dfa88388451fb011f058b23fdd18a55f70504e7e764f61322b566bb41",
+  "n_files": 77,
+  "total_bytes": 1327745009,
+  "stages": {
+    "stage2_extraction": {
+      "present": true,
+      "n_files": 15,
+      "bytes": 1322555289
+    },
+    "stage3_comprehension": {
+      "present": true,
+      "n_files": 2,
+      "bytes": 29186
+    },
+    "stage5_behavioral": {
+      "present": true,
+      "n_files": 7,
+      "bytes": 1335202
+    },
+    "stage5_ablation": {
+      "present": true,
+      "n_files": 8,
+      "bytes": 1034022
+    },
+    "stage5_ablation_sweep": {
+      "present": true,
+      "n_files": 42,
+      "bytes": 1989469
+    },
+    "stage5_causal": {
+      "present": true,
+      "n_files": 3,
+      "bytes": 801841
+    }
+  },
+  "provenance_checks": {
+    "causal": [
+      {
+        "file": "/workspace/artifacts/stage5_behavioral/qwen2.5-7b-instruct/completions_english.jsonl",
+        "matched_path": "artifacts/stage5_behavioral/qwen2.5-7b-instruct/completions_english.jsonl",
+        "status": "match"
+      },
+      {
+        "file": "/workspace/artifacts/stage5_behavioral/qwen2.5-7b-instruct/completions_translated.jsonl",
+        "matched_path": "artifacts/stage5_behavioral/qwen2.5-7b-instruct/completions_translated.jsonl",
+        "status": "match"
+      },
+      {
+        "file": "/workspace/artifacts/stage5_behavioral/qwen2.5-7b-instruct/completions_codeswitched.jsonl",
+        "matched_path": "artifacts/stage5_behavioral/qwen2.5-7b-instruct/completions_codeswitched.jsonl",
+        "status": "match"
+      },
+      {
+        "file": "/workspace/artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/completions_sweepfinal_english.jsonl",
+        "matched_path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/completions_sweepfinal_english.jsonl",
+        "status": "match"
+      },
+      {
+        "file": "/workspace/artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/completions_sweepfinal_translated.jsonl",
+        "matched_path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/completions_sweepfinal_translated.jsonl",
+        "status": "match"
+      },
+      {
+        "file": "/workspace/artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/completions_sweepfinal_codeswitched.jsonl",
+        "matched_path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/completions_sweepfinal_codeswitched.jsonl",
+        "status": "match"
+      }
+    ]
+  },
+  "excluded_corrupt": [],
+  "files": [
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/activations_codeswitched.npz",
+      "sha256": "3ceeee17f515276e2a0bf285397f9161ab18352f9fbea34502be2262bc075bd5",
+      "size": 356725598
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/activations_english.npz",
+      "sha256": "eda4e19b7d9274698c08e0755b642ef813f7db9604f7bd4eb3f4b5887a0f31ad",
+      "size": 498912302
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/activations_translated.npz",
+      "sha256": "da6ff286959a068f972a6ffee6c3dbc2f682853742c9bd5340d783b256cf6dd7",
+      "size": 459000142
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/config.resolved.yaml",
+      "sha256": "b8920cec6b7690ebebc7023acd00d4132e6bae27182ed4a0f306805c5f402f1d",
+      "size": 3092
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/directions.npz",
+      "sha256": "f78c255e646c4a1ba849e5f679732f442f0235c303ad49c3ecd7d366003c5391",
+      "size": 7485297
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/extraction_manifest.json",
+      "sha256": "3136187426c514459b08c4f58c382d82af8fca03043fb61b25edc843f2291461",
+      "size": 1132
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/figures/fig_bootstrap.pdf",
+      "sha256": "1362d25f31943d8bdc75fa9fd6be7fb4e2f1895fe6383b68a0a19ca7a10e740f",
+      "size": 17066
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/figures/fig_bootstrap.png",
+      "sha256": "860073b2b83c266dc620db6a8f84cfcdbf87275e29194b0e9d2b096cf2068083",
+      "size": 36384
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/figures/fig_cosine.pdf",
+      "sha256": "0e646c325dd365b8945fd1a0054ed5c07c7c8a62a995c7b35ebfb30ad398c153",
+      "size": 21358
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/figures/fig_cosine.png",
+      "sha256": "e16fe77dacaf43d22d9d1730aea384d0476b0f2ae91b184af63f0745cb5721af",
+      "size": 155745
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/figures/fig_separation.pdf",
+      "sha256": "00d622043dbe7681bec6a704f8f9518ab863ca42b4dbb571ca0a28af9c408d90",
+      "size": 20195
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/figures/fig_separation.png",
+      "sha256": "e751a845178e219ed691af49f563e61588081c099f1f3b16cdaa2021c1d6feff",
+      "size": 122787
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/stage4_diagnostics.json",
+      "sha256": "b7ff696eb645f25c89f8c7237ad357d250c180b7cad4d37164f28351e231407f",
+      "size": 37458
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/stage4_diagnostics.txt",
+      "sha256": "29a6d2a0c235efa03740a8fc40ddb174d7822718a865869de322ecaf8f7b7160",
+      "size": 2633
+    },
+    {
+      "path": "artifacts/stage2_extraction/qwen2.5-7b-instruct/token_boundary_report.txt",
+      "sha256": "dbf6823f14b37a1982b2d8b3d9a9f704a054d2d9c358caa2de04453270f6f44a",
+      "size": 14100
+    },
+    {
+      "path": "artifacts/stage3_comprehension/qwen2.5-7b-instruct/comprehension_records.csv",
+      "sha256": "721d808c106cb8e0ea0a9bd25819c580157cd73709bd22361fd7051699c6f4be",
+      "size": 28593
+    },
+    {
+      "path": "artifacts/stage3_comprehension/qwen2.5-7b-instruct/comprehension_summary.json",
+      "sha256": "7118f51918305e3140bf26ed590ef8259a54d4cd773e6d1c6d8e3214fa193f62",
+      "size": 593
+    },
+    {
+      "path": "artifacts/stage5_behavioral/qwen2.5-7b-instruct/completions_codeswitched.jsonl",
+      "sha256": "8ada750cbd9f989e4154df1c5589ba65285072f20bde4d4ad0961f39bda7d761",
+      "size": 180644
+    },
+    {
+      "path": "artifacts/stage5_behavioral/qwen2.5-7b-instruct/completions_english.jsonl",
+      "sha256": "9c05bca2f1fb033295ea16473e88b4634d122e5514a4df5da1834038d699dab3",
+      "size": 263876
+    },
+    {
+      "path": "artifacts/stage5_behavioral/qwen2.5-7b-instruct/completions_scored.csv",
+      "sha256": "879c3f2d1073530a831b59c625485d0970c5ab00a9170ceec7415e4072b2052a",
+      "size": 635363
+    },
+    {
+      "path": "artifacts/stage5_behavioral/qwen2.5-7b-instruct/completions_translated.jsonl",
+      "sha256": "142b1c721d5e81b9f6a34eb9015faea5771c3e270e89a6ec5212fb7cc7643176",
+      "size": 237172
+    },
+    {
+      "path": "artifacts/stage5_behavioral/qwen2.5-7b-instruct/generation_manifest.json",
+      "sha256": "47597ff19ec8447d2bf4573fd5e1e0cee69393ffadeb35379eaf60e34b10225a",
+      "size": 375
+    },
+    {
+      "path": "artifacts/stage5_behavioral/qwen2.5-7b-instruct/stage5A.log",
+      "sha256": "ba5722a23c56ea48e4ab4957c7f96ba3e76737bf7d29a615df580ae0f3fa4502",
+      "size": 6712
+    },
+    {
+      "path": "artifacts/stage5_behavioral/qwen2.5-7b-instruct/stage5_partA_summary.json",
+      "sha256": "f15196aa6cfe5974232043ab72fb87c16707e9a35e9911f8063087ed274468f0",
+      "size": 11060
+    },
+    {
+      "path": "artifacts/stage5_ablation/qwen2.5-7b-instruct/ablation_manifest.json",
+      "sha256": "df64a55ac2e148b6397793921e1e2abf03fc38faf370fc7ae8347a758946c7b3",
+      "size": 563
+    },
+    {
+      "path": "artifacts/stage5_ablation/qwen2.5-7b-instruct/completions_ablated_codeswitched.jsonl",
+      "sha256": "c955eda9191454eda9dff4f3ca8499669c314115d0c35578d19c3987f05e7dc5",
+      "size": 91868
+    },
+    {
+      "path": "artifacts/stage5_ablation/qwen2.5-7b-instruct/completions_ablated_english.jsonl",
+      "sha256": "d86ec6ce2d366d36df6e17dbaca3c7e77c3b0d20a33342c64861fa5a46f21e6b",
+      "size": 137430
+    },
+    {
+      "path": "artifacts/stage5_ablation/qwen2.5-7b-instruct/completions_ablated_scored.csv",
+      "sha256": "ea8e41f3abb41b3f055ffcfbadcccf6108578aef0b81e4df5332185914edc2d5",
+      "size": 309317
+    },
+    {
+      "path": "artifacts/stage5_ablation/qwen2.5-7b-instruct/completions_ablated_scored.jsonl",
+      "sha256": "30e2db952bb93d3164bc15f4f2d77100af6b928231d34238dbe4a3fc486340c8",
+      "size": 385375
+    },
+    {
+      "path": "artifacts/stage5_ablation/qwen2.5-7b-instruct/completions_ablated_translated.jsonl",
+      "sha256": "4aefcfd1b36046b148c508274079e4ce0acb195daf4153e57954803e7cf96001",
+      "size": 96021
+    },
+    {
+      "path": "artifacts/stage5_ablation/qwen2.5-7b-instruct/stage5B.log",
+      "sha256": "6a69ef180ec1d40b022b501c689e606a206169e6a209ec3db996eca5d023ac12",
+      "size": 5252
+    },
+    {
+      "path": "artifacts/stage5_ablation/qwen2.5-7b-instruct/stage5_partB_summary.json",
+      "sha256": "99d0f0e621988e9d943a79bf037c40d4f150337d0c498aed02f6d752aa767d2e",
+      "size": 8196
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/completions_sweepfinal_codeswitched.jsonl",
+      "sha256": "6f97051e08d8869b9f86bfd5abd410e5bb7f7965894ece398dec48b177c66ac8",
+      "size": 108833
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/completions_sweepfinal_english.jsonl",
+      "sha256": "16bdb2c22e620cf87e050baaed041084b15a678db1ea0d93cdb7287ae94b6972",
+      "size": 149696
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/completions_sweepfinal_scored.csv",
+      "sha256": "896cdcb39060bf4fa670ae98241893db1f35b44502176c4a82d7f59b66aabd5c",
+      "size": 364642
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/completions_sweepfinal_scored.jsonl",
+      "sha256": "a648ba485e56a5aa091eb9c0abec5cb59b8a777ce26e8e99ccc3a615a90d2f36",
+      "size": 443871
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/completions_sweepfinal_translated.jsonl",
+      "sha256": "5f69409d498f3963acc05a5fe90577fe1a4df4bd6409dffcb48128d380ca906d",
+      "size": 122048
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/figures/fig_sweep_ablation.pdf",
+      "sha256": "fb193d2e102f9f0d9323325a205e75b95e3e138112b0da61b4cd14393f89f397",
+      "size": 24576
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/figures/fig_sweep_ablation.png",
+      "sha256": "da3aef099a28f66cbcf95372c28cd7e86e7b799f27d21a9bad89723cdb52497c",
+      "size": 124318
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L10_P3.jsonl",
+      "sha256": "faf27c82cb7829c722294561da254063790e32b477e54238badc28400fea329c",
+      "size": 19131
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L10_P4.jsonl",
+      "sha256": "8f0006e88145721d8fcc9194cf944bb627ee2345a579a96b33882c985724579f",
+      "size": 19099
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L11_P3.jsonl",
+      "sha256": "671b803918fbbe0f9d680f6ed5908249e04eb92f2c5295d23d9c4f2c9bfaf985",
+      "size": 19018
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L11_P4.jsonl",
+      "sha256": "ff831b1e6624d2c62660e326a5c5ce7a26086250c5e041a6204c2ae7d76f2327",
+      "size": 19190
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L12_P3.jsonl",
+      "sha256": "bb46f28182940dd8b20fa607b16f1ea0b0e7fa82e5437ebf29820ab7373668cb",
+      "size": 19406
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L12_P4.jsonl",
+      "sha256": "c88e050b4edd77755a715a8c3f5a2899749931c8cafd7d8f4eb79c611bc09f7b",
+      "size": 19129
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L13_P3.jsonl",
+      "sha256": "fa356e192e300e6817303935659572fbe8a6823555b21e413c09d5c503984c27",
+      "size": 19466
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L13_P4.jsonl",
+      "sha256": "903d5a7e5143fa2ad9c16f57f9432f570d8554ff136ec4a421da6a17feafdb5e",
+      "size": 19153
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L14_P3.jsonl",
+      "sha256": "1cba917a3ef5c8c0a1222d92e52820684034f50a2fb240545fe8d3d49e5ee9c0",
+      "size": 18611
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L14_P4.jsonl",
+      "sha256": "3c679006882e9e312d12754fc9fb34a2b8a3898b6547363b5ce6e32677e66962",
+      "size": 18443
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L15_P3.jsonl",
+      "sha256": "237215995f8250c820e7b7a547938badf102c778dcdd4dd784dcca443b0aadbe",
+      "size": 18540
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L15_P4.jsonl",
+      "sha256": "1d2563dffe11cc2354258e5f9fe77fd3b4e961a6f366e6ac8666bb3ed49fa154",
+      "size": 18314
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L16_P3.jsonl",
+      "sha256": "dfb7ed381935614ef6a9c169e8f58887e89c1d0fb4d2650d361bba551f9a4f6c",
+      "size": 18174
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L16_P4.jsonl",
+      "sha256": "29c2b72d56504f6af15f46dffd02ba78c471e61edf7e1a13b9f4a60a2398bb8c",
+      "size": 18098
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L17_P3.jsonl",
+      "sha256": "4b54c2f718d874d6c087d0888284c6f04d4839e6c48f3bf5e08ed2a837b20221",
+      "size": 19067
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L17_P4.jsonl",
+      "sha256": "45c6ece1ebb7c1eac14436f514b8fa083b952540a7d35cd71d2cf8610e337837",
+      "size": 19014
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L18_P3.jsonl",
+      "sha256": "ba6a7206eec59270955eb6e055efe82c0b1a1850227e1fe3d9994c8386bdaf6c",
+      "size": 19287
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L18_P4.jsonl",
+      "sha256": "c5778c7add47a051840b42cc1fe42676b5ea805f44169df4e243f0f75126b025",
+      "size": 19122
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L19_P3.jsonl",
+      "sha256": "993fa0633c7a3c410bc5fbd85d02eed74a212da043b7bf07e95258ddc973c54c",
+      "size": 19545
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L19_P4.jsonl",
+      "sha256": "b89c7b1181c10167881d9a27c38096e4005f3188cb78430a4f7e6d09c86b4bd9",
+      "size": 19423
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L20_P3.jsonl",
+      "sha256": "fcde8834e60cc392b62c8f4dd856b09f0ea7d8392f6ec28489bec4243382b7be",
+      "size": 19477
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L20_P4.jsonl",
+      "sha256": "04c09412faaa54389ab7ed6809a3a4f81d17109640b153ff730d7813b47982e8",
+      "size": 19195
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L21_P3.jsonl",
+      "sha256": "055f551d756a8fee51b4d42f0f03f37f014a51699d6c616550b63526a6204645",
+      "size": 19284
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L21_P4.jsonl",
+      "sha256": "eea1f04f6f93adfdbf3c1d184d37f09f301cd7bd0f5315bc2ed065f03c706b92",
+      "size": 19452
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L22_P3.jsonl",
+      "sha256": "ed072fcb10ca1f3ae79c692ff6151e2cadab69caa60331ff4028ca5662f8924a",
+      "size": 19285
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L22_P4.jsonl",
+      "sha256": "2e75fb9929195b351c9441ca281e823742d32d5f772086b3e6ac0987aac3db6c",
+      "size": 19319
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L6_P3.jsonl",
+      "sha256": "c10f9aa99fe85b9ed5824c56f0f627d742353eaa05294c6fef972b9309f0617a",
+      "size": 19154
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L6_P4.jsonl",
+      "sha256": "a6adef0ef56dc27db89bfaf7b59b41d4e6e5ec7f9a7028b40964d33b62915898",
+      "size": 18948
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L7_P3.jsonl",
+      "sha256": "a4094cd2741d4c63522fc0f75858a17bf9104ce01461545ec3baa0846abbebe8",
+      "size": 19381
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L7_P4.jsonl",
+      "sha256": "f82c51a56b914b56539327b26736ef75f2dbb37560286ee3faf7048e04efb948",
+      "size": 19042
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L8_P3.jsonl",
+      "sha256": "3089ed0c44e4c4450ad08a512bdd9524bc8622879001b7e0be71735f039a70f1",
+      "size": 19264
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L8_P4.jsonl",
+      "sha256": "619e0528066c88d4447882e58d77341c7a598a7391e7b2b509a72e9e7dba4022",
+      "size": 19105
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L9_P3.jsonl",
+      "sha256": "65967e757fb651075d4ceb34c6694bb39237d7286fa2a5874b4a39e9aaef6f59",
+      "size": 19144
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep/cand_L9_P4.jsonl",
+      "sha256": "03466e55527a8bbf0011980e3b7da7ce2edc7ef937ee3a38b6842372f26446b0",
+      "size": 18872
+    },
+    {
+      "path": "artifacts/stage5_ablation_sweep/qwen2.5-7b-instruct/sweep_selection.json",
+      "sha256": "bd4805a841bbc19bf217f60822071704633da2ade30038f1b0c25a5708aa934e",
+      "size": 3333
+    },
+    {
+      "path": "artifacts/stage5_causal/qwen2.5-7b-instruct/after_scored.jsonl",
+      "sha256": "dbfea58a8755b178ae0b5ebdea89e3b5950478910be7e3e5216c635a4141ffe2",
+      "size": 443867
+    },
+    {
+      "path": "artifacts/stage5_causal/qwen2.5-7b-instruct/before_scored.jsonl",
+      "sha256": "c771742cee1bcec62c55c9ff46161c2e54c744277eb230c2453e0a2ee1d8f5e6",
+      "size": 353068
+    },
+    {
+      "path": "artifacts/stage5_causal/qwen2.5-7b-instruct/stage5_causal_summary.json",
+      "sha256": "0af7d1ba01620861fd10d605bcee8614a981eb928a8ed50667fd190a8e2cabad",
+      "size": 4906
+    }
+  ]
+}
