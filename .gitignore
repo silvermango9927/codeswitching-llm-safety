@@ -72,3 +72,5 @@ artifacts/**
 # OS noise
 .DS_Store
 Thumbs.db
+
+./main.md
